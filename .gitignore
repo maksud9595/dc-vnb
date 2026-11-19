@@ -1,0 +1,7 @@
+.env
+/bin/
+/dist/
+/data/
+*.exe
+*.exe~
+*.test

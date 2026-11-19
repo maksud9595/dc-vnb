@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#153451">
+  <title>ДС - ВНБ | Библиотека ВНД</title>
+  <link rel="icon" href="/assets/logo_icon.png">
+  <link rel="stylesheet" href="/assets/styles.css?v=4">
+  <script src="/assets/app.js?v=7" defer></script>
+</head>
+<body class="auth-pending">
+  <div class="app-shell">
+    <aside class="sidebar">
+      <a class="brand" href="/" aria-label="ДС - ВНБ">
+        <img src="/assets/logo_icon.png" alt="">
+        <span><strong>ДС - ВНБ</strong><small data-i18n="brandSubtitle">Библиотека ВНД</small></span>
+      </a>
+      <nav class="navigation" aria-label="Основная навигация">
+        <div class="nav-group">
+          <button class="nav-link nav-group-toggle" id="primaryNavToggle" type="button" data-nav-group-toggle
+            aria-label="Главная" data-i18n-aria-label="home" title="Главная" aria-expanded="false" aria-controls="primaryNavSubmenu">
+            <span class="nav-icon">
+              <svg class="nav-home-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="m3 10 9-7 9 7M5.5 8.5V21h13V8.5M9.5 21v-7h5v7"></path>
+              </svg>
+            </span>
+            <span data-i18n="home">Главная</span>
+            <svg class="nav-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m3 6 5 5 5-5"></path></svg>
+          </button>
+          <div class="nav-submenu" id="primaryNavSubmenu" hidden>
+            <a class="nav-link nav-sub-link" href="#register" data-section="register"><span class="nav-icon">▤</span><span data-i18n="register">Реестр документов</span></a>
+            <a class="nav-link nav-sub-link" href="#tasks-approvals" data-section="approvals"><span class="nav-icon">✓</span><span data-i18n="myApprovals">Мои согласования</span></a>
+            <a class="nav-link nav-sub-link" href="#tasks" data-section="acknowledgements"><span class="nav-icon nav-icon--image"><img src="/assets/acknowledgement-book.svg" alt=""></span><span data-i18n="acknowledgements">Ознакомление</span><span class="nav-badge" id="acknowledgementBadge" hidden>0</span></a>
+            <a class="nav-link nav-sub-link" href="#projects" data-section="projects"><span class="nav-icon">▧</span><span data-i18n="projects">Проекты документов</span></a>
+          </div>
+        </div>
+        <span class="nav-heading" data-i18n="control">Контроль</span>
+        <a class="nav-link" href="#review" data-section="review"><span class="nav-icon">◷</span><span data-i18n="reviewDeadlines">Сроки пересмотра</span></a>
+        <a class="nav-link" href="#requirements" data-section="requirements"><span class="nav-icon">⚑</span><span data-i18n="requirements">Регуляторные требования</span></a>
+        <a class="nav-link" href="#reports" data-section="reports"><span class="nav-icon">▥</span><span data-i18n="reports">Отчёты</span></a>
+        <span class="nav-heading" data-i18n="system">Система</span>
+        <a class="nav-link" href="#audit" data-section="audit"><span class="nav-icon">◷</span><span data-i18n="auditLog">Журнал аудита</span></a>
+        <a class="nav-link" href="#admin" data-admin-only><span class="nav-icon">⚙</span><span data-i18n="administration">Администрирование</span></a>
+        <a class="nav-link" href="#users" data-admin-only><span class="nav-icon">♙</span><span data-i18n="users">Пользователи</span></a>
+        <a class="nav-link" href="#access" data-admin-only><span class="nav-icon">♧</span><span data-i18n="accessRights">Права доступа</span></a>
+      </nav>
+      <div class="user-card">
+        <div class="avatar" id="currentUserAvatar">КС</div>
+        <div class="user-identity"><strong id="currentUserName">Служба комплаенс</strong><small data-i18n="accountLabel">Учётная запись</small></div>
+        <button class="logout-button" id="logoutButton" type="button" data-i18n="logout" hidden>Выйти</button>
+      </div>
+    </aside>
+
+    <main class="main-area">
+      <header class="topbar">
+        <label class="search-box">
+          <span aria-hidden="true">⌕</span>
+          <input id="searchInput" type="search" data-i18n-placeholder="searchPlaceholder" placeholder="Поиск по названию, номеру, тексту документа и ключевым словам">
+        </label>
+        <div class="topbar-actions">
+          <button class="button button-outline notification-button" id="notificationsButton" aria-label="Уведомления" title="Уведомления">
+            <svg class="notification-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"></path><path d="M10 21h4"></path></svg>
+            <span id="notificationBadge" class="nav-badge" hidden>0</span>
+          </button>
+          <label class="language-picker" aria-label="Язык интерфейса">
+            <select id="languageSelect">
+              <option value="ru">RU</option><option value="tj">TJ</option><option value="en">EN</option>
+            </select>
+          </label>
+          <div class="font-size-control" id="font-size-control" role="group" aria-label="Размер шрифта" title="Размер шрифта">
+            <button class="font-size-button" id="decreaseFontSize" type="button" aria-label="Уменьшить размер шрифта" title="Уменьшить размер шрифта">−</button>
+            <button class="font-size-value" id="resetFontSize" type="button" aria-label="Сбросить размер шрифта" title="Сбросить размер шрифта">100%</button>
+            <button class="font-size-button" id="increaseFontSize" type="button" aria-label="Увеличить размер шрифта" title="Увеличить размер шрифта">+</button>
+          </div>
+          <button class="theme-toggle" id="themeToggle" type="button" aria-label="Включить тёмную тему" aria-pressed="false" title="Тёмная тема">
+            <svg class="theme-icon theme-icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"></path></svg>
+            <svg class="theme-icon theme-icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.2 15.1A8.5 8.5 0 0 1 8.9 3.8 8.5 8.5 0 1 0 20.2 15.1Z"></path></svg>
+            <span class="theme-toggle-track"><span class="theme-toggle-thumb"></span></span>
+          </button>
+          <button class="button button-outline" id="importButton" data-i18n="import">Импорт</button>
+          <button class="button button-primary" id="newDocumentButton"><span aria-hidden="true">＋</span> <span data-i18n="newDocument">Новый документ</span></button>
+        </div>
+      </header>
+
+      <div class="content">
+        <div class="workspace">
+          <div class="breadcrumbs"><span data-i18n="home">Главная</span> / <span data-i18n="register">Реестр документов</span></div>
+          <div class="page-heading">
+            <div><h1 data-i18n="pageTitle">Реестр внутренних нормативных документов</h1><p data-i18n="pageSubtitle">Единый источник актуальных документов банка</p></div>
+          </div>
+
+          <section class="stats-grid" aria-label="Сводные показатели">
+            <article class="stat-card"><span data-i18n="activeDocs">Действующих документов</span><strong id="activeCount">—</strong><small data-i18n="activeHint">политики, положения, процедуры</small></article>
+            <article class="stat-card"><span data-i18n="pendingDocs">На согласовании</span><strong id="pendingCount">—</strong><small data-i18n="pendingHint">средний срок 4 рабочих дня</small></article>
+            <article class="stat-card"><span data-i18n="reviewDocs">Требуют пересмотра</span><strong class="text-warning" id="reviewCount">—</strong><small data-i18n="reviewHint">срок истекает в течение 30 дней</small></article>
+            <article class="stat-card"><span data-i18n="ackCoverage">Ознакомление сотрудников</span><strong class="text-gold"><span id="ackCount">—</span>%</strong><small data-i18n="ackHint">по документам за квартал</small></article>
+          </section>
+
+          <section class="filters" aria-label="Фильтры реестра">
+            <label class="filter-wrap"><span class="sr-only" data-i18n="typeFilter">Вид документа</span><select id="typeFilter" class="filter-select"><option value="" data-i18n="allTypes">Все типы</option></select></label>
+            <label class="filter-wrap"><span class="sr-only" data-i18n="ownerFilter">Подразделение-владелец</span><select id="ownerFilter" class="filter-select"><option value="" data-i18n="allOwners">Все подразделения</option></select></label>
+            <label class="filter-wrap"><span class="sr-only" data-i18n="statusFilter">Статус</span><select id="statusFilter" class="filter-select">
+              <option value="" data-i18n="allStatuses">Все статусы</option>
+              <option>Действует</option><option>На согласовании</option><option>Черновик</option><option>На пересмотре</option><option>Утратил силу</option>
+            </select></label>
+            <label class="filter-wrap"><span class="sr-only" data-i18n="dateFilter">Дата введения</span><select id="dateFilter" class="filter-select"><option value="" data-i18n="anyDate">Дата введения</option><option value="year" data-i18n="thisYear">Этот год</option></select></label>
+            <label class="archive-toggle"><input id="archiveToggle" type="checkbox"><span data-i18n="archive">Архив</span></label>
+            <button class="button button-outline button-reset" id="resetFilters" data-i18n="resetFilters">Сбросить фильтры</button>
+          </section>
+
+          <div class="table-card">
+            <div class="table-scroll">
+              <table>
+                <thead><tr>
+                  <th data-i18n="number">Номер</th><th data-i18n="name">Наименование</th><th data-i18n="type">Тип</th>
+                  <th data-i18n="owner">Владелец</th><th data-i18n="version">Версия</th><th data-i18n="status">Статус</th>
+                </tr></thead>
+                <tbody id="documentRows"><tr><td class="empty-state" colspan="6"><span class="spinner"></span> <span data-i18n="loading">Загрузка реестра…</span></td></tr></tbody>
+              </table>
+            </div>
+            <div class="table-footer"><span id="resultCount">—</span><span data-i18n="maxRows">Показаны документы с учётом фильтров</span></div>
+          </div>
+        </div>
+
+        <aside class="detail-panel" id="detailPanel" aria-label="Карточка документа">
+          <div class="detail-placeholder"><div class="placeholder-icon">▤</div><h2 data-i18n="selectDocument">Выберите документ</h2><p data-i18n="selectHint">Откройте карточку из реестра, чтобы увидеть сведения и историю версий.</p></div>
+        </aside>
+      </div>
+    </main>
+  </div>
+
+  <dialog id="newDocumentDialog" class="modal">
+    <form id="newDocumentForm" method="dialog">
+      <div class="modal-heading"><div><span class="eyebrow" data-i18n="draftLabel">Новый проект</span><h2 data-i18n="createDocumentTitle">Создать документ</h2></div><button class="icon-button" type="button" id="closeDialog" aria-label="Закрыть">×</button></div>
+      <label class="form-field"><span data-i18n="documentName">Наименование</span><input name="title" maxlength="500" required></label>
+      <div class="form-grid">
+        <label class="form-field"><span data-i18n="type">Тип</span><select name="typeId" id="newTypeSelect" required></select></label>
+        <label class="form-field"><span data-i18n="owner">Владелец</span><select name="departmentId" id="newOwnerSelect" required></select></label>
+      </div>
+      <label class="form-field"><span data-i18n="accessLevel">Гриф доступа</span><select name="accessLevel"><option>Общего доступа</option><option>Для служебного пользования</option><option>Конфиденциально</option></select></label>
+      <label class="form-field"><span data-i18n="summaryLabel">Краткое описание</span><textarea name="summary" rows="3" maxlength="2000"></textarea></label>
+      <label class="form-field"><span data-i18n="keywordsLabel">Ключевые слова</span><input name="keywords" maxlength="1000"></label>
+      <div id="formError" class="form-error" role="alert"></div>
+      <div class="modal-actions"><button class="button button-outline" type="button" id="cancelDialog" data-i18n="cancel">Отмена</button><button class="button button-primary" type="submit" data-i18n="createDraft">Создать черновик</button></div>
+    </form>
+  </dialog>
+  <dialog id="newEmployeeDialog" class="modal">
+    <form id="newEmployeeForm">
+      <div class="modal-heading"><div><span class="eyebrow" data-i18n="users">Пользователи</span><h2 data-i18n="newUser">Новый пользователь</h2></div><button class="icon-button" type="button" id="closeNewEmployeeDialog" aria-label="Закрыть">×</button></div>
+      <label class="form-field"><span data-i18n="login">Логин</span><input name="login" maxlength="200" autocomplete="username" required></label>
+      <label class="form-field"><span data-i18n="name">Имя</span><input name="displayName" maxlength="200" autocomplete="name" required></label>
+      <label class="form-field"><span data-i18n="email">Электронная почта</span><input name="email" type="email" maxlength="320" autocomplete="email"></label>
+      <label class="form-field password-field" id="newEmployeePasswordField" hidden>
+        <span data-i18n="password">Пароль для входа</span>
+        <input name="password" type="password" minlength="12" maxlength="128" autocomplete="new-password">
+        <small class="helper-text" data-i18n="passwordHint">Не менее 12 символов</small>
+      </label>
+      <div class="form-grid">
+        <label class="form-field"><span data-i18n="department">Подразделение</span><input name="department" id="newEmployeeDepartment" type="text" maxlength="200" autocomplete="off"></label>
+        <label class="form-field"><span data-i18n="jobTitle">Должность</span><input name="jobTitle" maxlength="200"></label>
+      </div>
+      <h3 class="section-heading" data-i18n="sectionAccessTitle">Доступные разделы</h3>
+      <div id="newEmployeeSectionOptions" class="section-options"></div>
+      <p class="helper-text" data-i18n="sectionAccessHint">Выберите разделы, доступные пользователю. Без выбора доступ к разделам будет закрыт.</p>
+      <div id="employeeCreateError" class="form-error" role="alert"></div>
+      <div class="modal-actions"><button class="button button-outline" id="cancelNewEmployeeDialog" type="button" data-i18n="cancel">Отмена</button><button class="button button-primary" type="submit" data-i18n="createUser">Создать пользователя</button></div>
+    </form>
+  </dialog>
+  <dialog id="employeeRightsDialog" class="modal">
+    <form id="employeeRightsForm">
+      <div class="modal-heading"><div><span class="eyebrow" data-i18n="accessRights">Права доступа</span><h2 id="employeeRightsName"></h2></div><button class="icon-button" type="button" id="closeEmployeeRightsDialog" aria-label="Закрыть">×</button></div>
+      <input id="employeeRightsLogin" type="hidden">
+      <div id="employeeRoleOptions" class="role-options"></div>
+      <h3 class="section-heading" data-i18n="sectionAccessTitle">Доступные разделы</h3>
+      <div id="employeeSectionOptions" class="section-options"></div>
+      <div class="modal-actions"><button class="button button-outline" id="cancelEmployeeRightsDialog" type="button" data-i18n="cancel">Отмена</button><button class="button button-primary" type="submit" data-i18n="saveRights">Сохранить права</button></div>
+    </form>
+  </dialog>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <input id="importFileInput" type="file" accept=".csv,.xlsx" hidden>
+  <dialog id="commentDialog" class="modal">
+    <form id="commentForm">
+      <div class="modal-heading">
+        <div><span class="eyebrow" data-i18n="comments">Комментарии</span><h2 data-i18n="sendCommentTitle">Написать администратору</h2></div>
+        <button class="icon-button" type="button" id="closeCommentDialog" aria-label="Закрыть">×</button>
+      </div>
+      <label class="form-field"><span data-i18n="commentText">Комментарий</span><textarea id="commentText" name="text" rows="5" maxlength="2000" required></textarea></label>
+      <div id="commentError" class="form-error" role="alert"></div>
+      <div class="modal-actions">
+        <button class="button button-outline" type="button" id="cancelCommentDialog" data-i18n="cancel">Отмена</button>
+        <button class="button button-primary" type="submit" data-i18n="sendComment">Отправить</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="approvalDialog" class="modal">
+    <form id="approvalForm">
+  <div class="modal-heading"><div><span class="eyebrow" data-i18n="secretaryLabel">Секретарь органа</span><h2 data-i18n="registerApprovalTitle">Реквизиты утверждения</h2></div><button class="icon-button" type="button" id="closeApprovalDialog" aria-label="Закрыть">×</button></div>
+  <label class="form-field"><span data-i18n="approvalNumber">Номер решения</span><input name="number" maxlength="100" required></label>
+  <div class="form-grid">
+    <label class="form-field"><span data-i18n="approvalDate">Дата утверждения</span><input name="approvalDate" type="date" required></label>
+    <label class="form-field"><span data-i18n="effectiveDate">Дата введения</span><input name="effectiveDate" type="date" required></label>
+  </div>
+  <label class="form-field"><span data-i18n="reviewInterval">Период пересмотра, месяцев</span><input name="reviewIntervalMonths" type="number" min="1" max="120" value="12" required></label>
+  <div id="approvalError" class="form-error" role="alert"></div>
+  <div class="modal-actions"><button class="button button-outline" type="button" id="cancelApprovalDialog" data-i18n="cancel">Отмена</button><button class="button button-primary" type="submit" data-i18n="registerApproval">Зарегистрировать утверждение</button></div>
+    </form>
+  </dialog>
+</body>
+</html>

@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#153451">
+  <title>Вход | Библиотека ВНД</title>
+  <link rel="icon" href="/assets/logo_icon.png">
+  <link rel="stylesheet" href="/assets/styles.css?v=6">
+  <script src="/assets/login.js" defer></script>
+</head>
+<body class="login-page">
+  <main class="login-card">
+    <img class="login-logo" src="/assets/logo_icon.png" alt="">
+    <p class="eyebrow">ДС - ВНБ</p>
+    <h1>Вход в библиотеку ВНД</h1>
+    <p class="login-subtitle">Введите логин и пароль вашей учётной записи</p>
+    <form id="loginForm">
+      <label class="form-field">
+        <span>Логин</span>
+        <input name="login" autocomplete="username" maxlength="200" required autofocus>
+      </label>
+      <label class="form-field">
+        <span>Пароль</span>
+        <input name="password" type="password" autocomplete="current-password" maxlength="128" required>
+      </label>
+      <p class="login-error" id="loginError" role="alert"></p>
+      <button class="button button-primary login-submit" type="submit">Войти</button>
+    </form>
+    <a class="setup-link" id="initialSetupLink" href="/setup.html" hidden>Первый запуск? Создать администратора</a>
+  </main>
+</body>
+</html>

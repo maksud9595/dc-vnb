@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#153451">
+  <title>Начальная настройка | Библиотека ВНД</title>
+  <link rel="icon" href="/assets/logo_icon.png">
+  <link rel="stylesheet" href="/assets/styles.css?v=6">
+  <script src="/assets/setup.js" defer></script>
+</head>
+<body class="login-page">
+  <main class="login-card">
+    <img class="login-logo" src="/assets/logo_icon.png" alt="">
+    <p class="eyebrow">ДС - ВНБ</p>
+    <h1>Создание администратора</h1>
+    <p class="login-subtitle">Начальную настройку можно выполнить только на этом компьютере. Пароль должен содержать не менее 12 символов.</p>
+    <form id="setupForm">
+      <label class="form-field"><span>Имя</span><input name="displayName" maxlength="200" autocomplete="name" required></label>
+      <label class="form-field"><span>Логин</span><input name="login" maxlength="200" autocomplete="username" required></label>
+      <label class="form-field"><span>Пароль</span><input name="password" type="password" minlength="12" maxlength="128" autocomplete="new-password" required></label>
+      <label class="form-field"><span>Повторите пароль</span><input name="passwordConfirm" type="password" minlength="12" maxlength="128" autocomplete="new-password" required></label>
+      <p class="login-error" id="setupError" role="alert"></p>
+      <button class="button button-primary login-submit" type="submit">Создать администратора</button>
+    </form>
+    <a class="setup-link" href="/login.html">Вернуться ко входу</a>
+  </main>
+</body>
+</html>
+ 

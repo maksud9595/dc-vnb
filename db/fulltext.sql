@@ -1,0 +1,24 @@
+SET ANSI_NULLS ON;
+SET QUOTED_IDENTIFIER ON;
+SET ANSI_PADDING ON;
+SET ANSI_WARNINGS ON;
+SET ARITHABORT ON;
+SET CONCAT_NULL_YIELDS_NULL ON;
+SET NUMERIC_ROUNDABORT OFF;
+GO
+
+USE DS_VNB;
+GO
+
+IF NOT EXISTS (SELECT 1 FROM sys.fulltext_catalogs WHERE name = N'VNBFullTextCatalog')
+    CREATE FULLTEXT CATALOG VNBFullTextCatalog WITH ACCENT_SENSITIVITY = OFF;
+GO
+
+IF NOT EXISTS (SELECT 1 FROM sys.fulltext_indexes WHERE object_id = OBJECT_ID(N'dbo.document_search_content'))
+BEGIN
+    CREATE FULLTEXT INDEX ON dbo.document_search_content (extracted_text LANGUAGE 1049)
+        KEY INDEX PK_document_search_content
+        ON VNBFullTextCatalog
+        WITH CHANGE_TRACKING AUTO;
+END;
+GO
