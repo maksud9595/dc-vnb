@@ -45,10 +45,8 @@ const translations = {
     ownerLabel: "Владелец", nextReview: "Следующий пересмотр", access: "Доступ", summary: "Описание",
     versions: "История версий", related: "Связанные документы и требования", openDocument: "Открыть документ",
     pdf: "PDF", versionButton: "Версии", acknowledge: "Подтвердить ознакомление", notAvailable: "Документ не найден",
-    comments: "Комментарии", commentText: "Комментарий", sendComment: "Отправить", sendCommentTitle: "Написать администратору",
-    commentSent: "Комментарий отправлен администратору", commentError: "Не удалось отправить комментарий", noComments: "Комментариев пока нет",
     archiveNotice: "Архив", importNotice: "Загрузите файл CSV или XLSX с данными документов.",
-    draftCreated: "Черновик создан", loadError: "Не удалось загрузить данные. Проверьте подключение к SQL Server.",
+    draftCreated: "Черновик создан", loadError: "Не удалось загрузить данные. Проверьте подключение к PostgreSQL.",
     emptyResults: "Документы не найдены", formError: "Не удалось создать документ. Проверьте обязательные поля.",
     acknowledgeError: "Не удалось подтвердить ознакомление.", acknowledged: "Ознакомление подтверждено.",
     acknowledgePrompt: "Введите учётную запись работника для фиксации ознакомления:", searchCount: "документов",
@@ -68,6 +66,8 @@ const translations = {
     allEmployees: "Все сотрудники", reportsRegister: "Реестр ВНД", reportsReviews: "Сроки пересмотра",
     reportsApprovals: "Согласования", reportsAcknowledgements: "Ознакомление", reportsChanges: "Изменения за год",
     reportsRegulations: "Соответствие НПА", reportsAudit: "Журнал аудита", downloadCSV: "CSV",
+    commentsTitle: "Комментарии", commentPlaceholder: "Напишите комментарий...", sendComment: "Отправить",
+    noComments: "Комментариев пока нет", commentSaved: "Комментарий сохранён", commentError: "Введите комментарий",
     downloadXLSX: "XLSX", downloadPDF: "PDF", searchAudit: "Поиск по журналу", regulatoryAdd: "Добавить НПА",
     actTitle: "Наименование акта", actNumber: "Номер", actVersion: "Редакция", actURL: "Официальная HTTPS-ссылка",
     actStatus: "Статус НПА", relatedDocuments: "Связанные документы", employeeSync: "Синхронизация сотрудников",
@@ -128,10 +128,8 @@ const translations = {
     ownerLabel: "Масъул", nextReview: "Бозбинии навбатӣ", access: "Дастрасӣ", summary: "Тавсиф",
     versions: "Таърихи нусхаҳо", related: "Ҳуҷҷатҳои алоқаманд", openDocument: "Кушодани ҳуҷҷат",
     pdf: "PDF", versionButton: "Нусхаҳо", acknowledge: "Тасдиқи шиносоӣ", notAvailable: "Ҳуҷҷат ёфт нашуд",
-    comments: "Шарҳҳо", commentText: "Шарҳ", sendComment: "Фиристодан", sendCommentTitle: "Ба маъмур навиштан",
-    commentSent: "Шарҳ ба маъмур фиристода шуд", commentError: "Фиристодани шарҳ муваффақ нашуд", noComments: "Ҳоло шарҳ вуҷуд надорад",
     archiveNotice: "Бойгонӣ", importNotice: "Барои воридот файли CSV ё XLSX-ро интихоб кунед.",
-    draftCreated: "Лоиҳа эҷод шуд", loadError: "Боркунии маълумот муваффақ нашуд. Пайвастшавии SQL Server-ро санҷед.",
+    draftCreated: "Лоиҳа эҷод шуд", loadError: "Боркунии маълумот муваффақ нашуд. Пайвастшавии PostgreSQL-ро санҷед.",
     emptyResults: "Ҳуҷҷатҳо ёфт нашуданд", formError: "Эҷоди ҳуҷҷат муваффақ нашуд. Майдонҳои ҳатмиро санҷед.",
     acknowledgeError: "Тасдиқи шиносоӣ муваффақ нашуд.", acknowledged: "Шиносоӣ тасдиқ шуд.",
     acknowledgePrompt: "Барои сабти шиносоӣ номи корбарро ворид кунед:", searchCount: "ҳуҷҷат",
@@ -152,6 +150,8 @@ const translations = {
     allEmployees: "Ҳамаи кормандон", reportsRegister: "Феҳристи ҲМД", reportsReviews: "Муҳлатҳои бозбинӣ",
     reportsApprovals: "Мувофиқаҳо", reportsAcknowledgements: "Шиносоӣ", reportsChanges: "Тағйирот дар сол",
     reportsRegulations: "Мутобиқат ба НПА", reportsAudit: "Журнали аудит", downloadCSV: "CSV",
+    commentsTitle: "Шарҳҳо", commentPlaceholder: "Шарҳ нависед...", sendComment: "Фиристодан",
+    noComments: "Ҳанӯз шарҳ нест", commentSaved: "Шарҳ захира шуд", commentError: "Шарҳро ворид кунед",
     downloadXLSX: "XLSX", downloadPDF: "PDF", searchAudit: "Ҷустуҷӯ дар журнал", regulatoryAdd: "Иловаи НПА",
     actTitle: "Номи санад", actNumber: "Рақам", actVersion: "Таҳрир", actURL: "Пайванди расмии HTTPS",
     actStatus: "Ҳолати НПА", relatedDocuments: "Ҳуҷҷатҳои алоқаманд", employeeSync: "Ҳамоҳангсозии кормандон",
@@ -211,10 +211,8 @@ const translations = {
     ownerLabel: "Owner", nextReview: "Next review", access: "Access", summary: "Summary",
     versions: "Version history", related: "Related documents and requirements", openDocument: "Open document",
     pdf: "PDF", versionButton: "Versions", acknowledge: "Acknowledge", notAvailable: "Document not found",
-    comments: "Comments", commentText: "Comment", sendComment: "Send", sendCommentTitle: "Message administrator",
-    commentSent: "Comment sent to administrator", commentError: "Could not send comment", noComments: "No comments yet",
     archiveNotice: "Archive", importNotice: "Choose a CSV or XLSX file to import.",
-    draftCreated: "Draft created", loadError: "Could not load data. Check the SQL Server connection.",
+    draftCreated: "Draft created", loadError: "Could not load data. Check the PostgreSQL connection.",
     emptyResults: "No documents found", formError: "Could not create document. Check required fields.",
     acknowledgeError: "Could not record acknowledgement.", acknowledged: "Acknowledgement recorded.",
     acknowledgePrompt: "Enter the employee account to record acknowledgement:", searchCount: "documents",
@@ -234,6 +232,8 @@ const translations = {
     allEmployees: "All employees", reportsRegister: "Document register", reportsReviews: "Review deadlines",
     reportsApprovals: "Approvals", reportsAcknowledgements: "Acknowledgements", reportsChanges: "Changes this year",
     reportsRegulations: "Regulatory compliance", reportsAudit: "Audit log", downloadCSV: "CSV",
+    commentsTitle: "Comments", commentPlaceholder: "Write a comment...", sendComment: "Send",
+    noComments: "No comments yet", commentSaved: "Comment saved", commentError: "Enter a comment",
     downloadXLSX: "XLSX", downloadPDF: "PDF", searchAudit: "Search audit log", regulatoryAdd: "Add regulation",
     actTitle: "Act title", actNumber: "Number", actVersion: "Revision", actURL: "Official HTTPS URL",
     actStatus: "Regulatory status", relatedDocuments: "Related documents", employeeSync: "Employee sync",
@@ -251,7 +251,6 @@ const translations = {
 
 const state = { documents: [], selectedId: null, documentTypes: [], departments: [], language: "ru", searchTimer: null, login: "", roles: [], sections: [] };
 let localAuthMode = false;
-let currentCommentDocument = null;
 const managedRoles = [
   ["vnb:developer", "roleDeveloper"], ["vnb:owner", "roleOwner"],
   ["vnb:restricted", "roleRestricted"], ["vnb:administrator", "roleAdministrator"],
@@ -269,10 +268,6 @@ const $ = (selector) => document.querySelector(selector);
 const t = (key) => translations[state.language]?.[key] ?? translations.ru[key] ?? key;
 const isAdministrator = () => state.roles.includes("vnb:administrator");
 const hasSection = (section) => isAdministrator() || state.sections.includes(section);
-const canCreateDocument = () => state.roles.some((role) =>
-  ["vnb:developer", "vnb:owner", "vnb:administrator"].includes(role));
-const canImportDocuments = () => state.roles.some((role) =>
-  ["vnb:administrator", "vnb:compliance-reviewer"].includes(role));
 function sectionOptionsMarkup(selected = []) {
   return managedSections.map(([section, label]) => `
     <label class="section-option"><input type="checkbox" name="sections" value="${escapeHTML(section)}" ${selected.includes(section) ? "checked" : ""}>
@@ -290,33 +285,32 @@ function applySectionPermissions() {
   document.querySelectorAll("[data-section]").forEach((element) => {
     element.hidden = !hasSection(element.dataset.section);
   });
+  const homeLink = document.querySelector('[data-nav-toggle="home"]');
+  const primarySections = [...document.querySelectorAll("#primarySections [data-section]")];
+  homeLink.hidden = !hasSection("home") && !primarySections.some((link) => !link.hidden);
   document.querySelectorAll("[data-admin-only]").forEach((element) => {
     element.hidden = !isAdministrator();
   });
-  const homeToggle = $("#primaryNavToggle");
-  const submenu = $("#primaryNavSubmenu");
-  const hasSubmenuAccess = [...submenu.querySelectorAll("[data-section]")].some((element) => hasSection(element.dataset.section));
-  homeToggle.closest(".nav-group").hidden = !hasSection("home") && !hasSubmenuAccess;
-  homeToggle.querySelector(".nav-chevron").hidden = !hasSubmenuAccess;
-  if (!hasSubmenuAccess) {
-    homeToggle.setAttribute("aria-expanded", "false");
-    submenu.hidden = true;
-  }
-  document.querySelectorAll(".navigation > .nav-heading").forEach((heading) => {
+  document.querySelectorAll(".navigation .nav-heading").forEach((heading) => {
     let sibling = heading.nextElementSibling;
-    let hasVisibleSection = false;
-    while (sibling && !sibling.matches(".nav-heading")) {
-      if (sibling.matches(".nav-link[href]") && !sibling.hidden) {
-        hasVisibleSection = true;
+    let hasVisibleLink = false;
+    while (sibling && !sibling.classList.contains("nav-heading")) {
+      if (sibling.matches(".nav-link") && !sibling.hidden) {
+        hasVisibleLink = true;
         break;
       }
       sibling = sibling.nextElementSibling;
     }
-    heading.hidden = !hasVisibleSection;
+    heading.hidden = !isAdministrator() || !hasVisibleLink;
   });
   $("#searchInput").closest(".search-box").hidden = !hasSection("register");
-  $("#importButton").hidden = !hasSection("register") || !canImportDocuments();
-  $("#newDocumentButton").hidden = !hasSection("register") || !canCreateDocument();
+  $("#importButton").hidden = !hasSection("register");
+  $("#newDocumentButton").hidden = !hasSection("register");
+}
+function setPrimaryMenuExpanded(expanded) {
+  const homeLink = document.querySelector('[data-nav-toggle="home"]');
+  homeLink.setAttribute("aria-expanded", String(expanded));
+  $("#primarySections").hidden = !expanded;
 }
 const defaultFontScale = 1;
 const minFontScale = 0.8;
@@ -356,16 +350,11 @@ const escapeHTML = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => 
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
 })[char]);
 const dateText = (value) => value ? new Intl.DateTimeFormat(state.language === "en" ? "en-GB" : "ru-RU").format(new Date(value)) : "—";
-const dateTimeText = (value) => value ? new Intl.DateTimeFormat(state.language === "en" ? "en-GB" : "ru-RU", {
-  year: "numeric", month: "2-digit", day: "2-digit",
-  hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23"
-}).format(new Date(value)) : "—";
 
 function localize() {
   document.documentElement.lang = state.language;
   document.querySelectorAll("[data-i18n]").forEach((el) => { el.textContent = t(el.dataset.i18n); });
   document.querySelectorAll("[data-i18n-placeholder]").forEach((el) => { el.placeholder = t(el.dataset.i18nPlaceholder); });
-  document.querySelectorAll("[data-i18n-aria-label]").forEach((el) => { el.setAttribute("aria-label", t(el.dataset.i18nAriaLabel)); });
   if (currentSection === "register") {
     const statusFilter = $("#statusFilter");
     const selectedStatus = statusFilter.value;
@@ -535,11 +524,13 @@ async function showSection(section) {
     section = fallback[0];
   }
   currentSection = section;
-  document.querySelectorAll(".navigation .nav-link[href]").forEach((link) => {
-    const target = sectionForHash(link.getAttribute("href"));
+  if (["register", "approvals", "acknowledgements", "projects"].includes(section)) {
+    setPrimaryMenuExpanded(true);
+  }
+  document.querySelectorAll(".navigation .nav-link").forEach((link) => {
+    const target = link.dataset.section || sectionForHash(link.getAttribute("href"));
     link.classList.toggle("active", target === section);
   });
-  $("#primaryNavToggle").classList.toggle("active", section === "home");
   if (section === "register") {
     $(".workspace").innerHTML = registerMarkup;
     $(".detail-panel").hidden = false;
@@ -703,7 +694,10 @@ function openEmployeeRights(employee) {
 }
 
 async function renderUsers() {
-  const employees = await request("/api/admin/employees");
+  const [employees, departments] = await Promise.all([
+    request("/api/admin/employees"),
+    request("/api/departments")
+  ]);
   $("#sectionContent").innerHTML = `<div class="admin-page-actions"><span class="helper-text">${escapeHTML(t("usersSubtitle"))}</span>
       <button class="button button-primary" id="newEmployeeButton"><span aria-hidden="true">＋</span> ${escapeHTML(t("newUser"))}</button></div>
     ${employees.length ? `<div class="table-card"><table><thead><tr>
@@ -714,13 +708,16 @@ async function renderUsers() {
       <td>${escapeHTML(employee.displayName)}${employee.department ? `<span class="doc-subtitle">${escapeHTML(employee.department)}</span>` : ""}</td>
       <td><div class="role-chip-list">${employeeRoleLabels(employee.roles)}${employeeSectionLabels(employee.sections || [])}</div></td>
       <td><span class="user-status ${employee.isActive ? "user-status-active" : "user-status-inactive"}">${escapeHTML(t(employee.isActive ? "activeUser" : "inactiveUser"))}</span></td>
-      <td>${escapeHTML(dateTimeText(employee.lastLoginAt || employee.syncedAt))}</td>
+      <td>${escapeHTML(dateText(employee.syncedAt))}</td>
       <td><button class="button button-outline" data-edit-employee-rights="${escapeHTML(employee.login)}">${escapeHTML(t("manageRights"))}</button></td>
     </tr>`).join("")}</tbody></table></div>` : `<div class="empty-state">${escapeHTML(t("noUsers"))}</div>`}`;
+  const departmentSelect = $("#newEmployeeDepartment");
   const passwordInput = $("#newEmployeeForm [name=password]");
   $("#newEmployeePasswordField").hidden = !localAuthMode;
   passwordInput.required = localAuthMode;
   $("#newEmployeeSectionOptions").innerHTML = sectionOptionsMarkup();
+  departmentSelect.innerHTML = `<option value="">${escapeHTML(t("department"))}</option>` +
+    departments.map((department) => `<option value="${escapeHTML(department.name)}">${escapeHTML(department.name)}</option>`).join("");
   $("#newEmployeeButton").addEventListener("click", () => {
     $("#employeeCreateError").textContent = "";
     $("#newEmployeeForm").reset();
@@ -916,13 +913,6 @@ async function loadDetails(id) {
   $("#detailPanel").innerHTML = `<div class="detail-placeholder"><span class="spinner"></span></div>`;
   try {
     const result = await request(`/api/documents/${id}`);
-    let commentsResult;
-    try {
-      commentsResult = await request(`/api/documents/${id}/comments`);
-    } catch (error) {
-      commentsResult = { comments: [], error: error.message };
-    }
-    const comments = commentsResult.comments || [];
     const doc = result.document;
     const acknowledged = doc.status === "Действует" ? `<button class="button button-outline" id="acknowledgeButton">${escapeHTML(t("acknowledge"))}</button>` : "";
     const editable = ["Черновик", "На доработке", "На пересмотре"].includes(doc.status);
@@ -965,18 +955,21 @@ async function loadDetails(id) {
         ${result.regulations.map((item) => `<span class="related-link">${escapeHTML(item.title)} ${escapeHTML(item.clause)}</span>`).join("")}
         ${!result.relations.length && !result.regulations.length ? `<span class="related-link">${escapeHTML(doc.keywords || doc.title)}</span>` : ""}
       </section>
-      <section class="detail-section"><h3>${escapeHTML(t("comments"))}</h3>
-        ${commentsResult.error ? `<p class="form-error">${escapeHTML(commentsResult.error)}</p>` : ""}
-        ${comments.map((item) => `<div class="comment-row"><strong>${escapeHTML(item.author)}</strong><time>${escapeHTML(dateText(item.createdAt))}</time><p>${escapeHTML(item.text)}</p></div>`).join("")}
-        ${commentsResult.error || comments.length ? "" : `<span class="doc-subtitle">${escapeHTML(t("noComments"))}</span>`}
+      <section class="detail-section document-comments"><h3>${escapeHTML(t("commentsTitle"))}</h3>
+        <div class="comments-list">
+          ${(result.comments || []).map((comment) => `<article class="comment-item"><div class="comment-meta"><strong>${escapeHTML(comment.author)}</strong><time>${escapeHTML(dateText(comment.createdAt))}</time></div><p>${escapeHTML(comment.text)}</p></article>`).join("") || `<span class="doc-subtitle">${escapeHTML(t("noComments"))}</span>`}
+        </div>
+        <form class="comment-form" id="commentForm">
+          <textarea id="documentCommentText" name="text" rows="3" maxlength="2000" required placeholder="${escapeHTML(t("commentPlaceholder"))}"></textarea>
+          <button class="button button-primary" type="submit">${escapeHTML(t("sendComment"))}</button>
+        </form>
       </section>
-      <div class="detail-actions">
+    </div>
+    <div class="detail-actions">
         ${approvalActions}
         ${acknowledged}
         ${["Действует", "На пересмотре", "Утратил силу"].includes(doc.status) && canChangeDocument ? `<button class="button button-outline" id="newVersionButton">${escapeHTML(t("newVersion"))}</button>` : ""}
         <button class="button button-outline" id="versionsButton">${escapeHTML(t("versionButton"))}</button>
-        <button class="button button-primary" id="commentButton">${escapeHTML(t("comments"))}</button>
-      </div>
     </div>`;
     $("#acknowledgeButton")?.addEventListener("click", () => confirmAcknowledgement(doc.id));
     $("#submitApprovalButton")?.addEventListener("click", async () => {
@@ -995,11 +988,23 @@ async function loadDetails(id) {
     $("#documentFileInput")?.addEventListener("change", (event) => uploadDocumentFile(doc.id, event.target.files[0]));
     $("#newVersionButton")?.addEventListener("click", () => createDocumentVersion(doc.id));
     $("#versionsButton")?.addEventListener("click", () => $("#detailPanel").querySelector(".detail-section")?.scrollIntoView({ behavior: "smooth" }));
-    $("#commentButton")?.addEventListener("click", () => {
-      currentCommentDocument = doc.id;
-      $("#commentText").value = "";
-      $("#commentError").textContent = "";
-      $("#commentDialog").showModal();
+    $("#commentForm")?.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const text = $("#documentCommentText").value.trim();
+      if (!text) {
+        showToast(t("commentError"));
+        return;
+      }
+      try {
+        await request(`/api/documents/${doc.id}/comments`, {
+          method: "POST",
+          body: JSON.stringify({ text })
+        });
+        showToast(t("commentSaved"));
+        await loadDetails(doc.id);
+      } catch (error) {
+        showToast(`${t("failed")}: ${error.message}`);
+      }
     });
   } catch (error) {
     $("#detailPanel").innerHTML = `<div class="detail-placeholder"><h2>${escapeHTML(t("genericError"))}</h2><p>${escapeHTML(error.message)}</p></div>`;
@@ -1105,16 +1110,9 @@ $("#themeToggle").addEventListener("click", () => {
 $("#documentRows") && bindRegisterControls();
 document.querySelectorAll(".navigation .nav-link").forEach((link) => {
   link.addEventListener("click", (event) => {
-    if (link.matches("[data-nav-group-toggle]")) {
+    if (link.dataset.navToggle === "home") {
       event.preventDefault();
-      const submenu = $("#primaryNavSubmenu");
-      const expanded = link.getAttribute("aria-expanded") === "true";
-      const hasSubmenuItems = [...submenu.querySelectorAll(".nav-link")].some((item) => !item.hidden);
-      const collapseSubmenu = event.target.closest(".nav-chevron") && expanded;
-      const nextExpanded = hasSubmenuItems && !collapseSubmenu;
-      link.setAttribute("aria-expanded", String(nextExpanded));
-      submenu.hidden = !nextExpanded;
-      if (hasSection("home")) showSection("home");
+      setPrimaryMenuExpanded(link.getAttribute("aria-expanded") !== "true");
       return;
     }
     const section = sectionForHash(link.getAttribute("href"));
@@ -1190,28 +1188,6 @@ $("#closeDialog").addEventListener("click", closeDialog);
 $("#cancelDialog").addEventListener("click", closeDialog);
 $("#closeApprovalDialog").addEventListener("click", () => $("#approvalDialog").close());
 $("#cancelApprovalDialog").addEventListener("click", () => $("#approvalDialog").close());
-$("#closeCommentDialog").addEventListener("click", () => $("#commentDialog").close());
-$("#cancelCommentDialog").addEventListener("click", () => $("#commentDialog").close());
-$("#commentForm").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  if (!currentCommentDocument) return;
-  const text = $("#commentText").value.trim();
-  if (!text) {
-    $("#commentError").textContent = t("commentError");
-    return;
-  }
-  try {
-    await request(`/api/documents/${currentCommentDocument}/comments`, {
-      method: "POST",
-      body: JSON.stringify({ text })
-    });
-    $("#commentDialog").close();
-    showToast(t("commentSent"));
-    await loadDetails(currentCommentDocument);
-  } catch (error) {
-    $("#commentError").textContent = `${t("commentError")}: ${error.message}`;
-  }
-});
 $("#approvalForm").addEventListener("submit", async (event) => {
   event.preventDefault();
   if (!currentApprovalDocument) return;

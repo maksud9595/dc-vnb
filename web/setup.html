@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#153451">
   <title>Начальная настройка | Библиотека ВНД</title>
   <link rel="icon" href="/assets/logo_icon.png">
-  <link rel="stylesheet" href="/assets/styles.css?v=6">
+  <link rel="stylesheet" href="/assets/styles.css">
   <script src="/assets/setup.js" defer></script>
 </head>
 <body class="login-page">
@@ -23,8 +23,14 @@
       <p class="login-error" id="setupError" role="alert"></p>
       <button class="button button-primary login-submit" type="submit">Создать администратора</button>
     </form>
+    <div id="totpSetupResult" class="totp-setup" hidden>
+      <p><strong>Подключите Google Authenticator</strong></p>
+      <img id="totpSetupQr" alt="QR-код для Google Authenticator">
+      <p class="helper-text">Отсканируйте QR-код или введите ключ вручную:</p>
+      <code id="totpSetupSecret" class="totp-secret"></code>
+      <a class="button button-primary login-submit" href="/login.html">Перейти ко входу</a>
+    </div>
     <a class="setup-link" href="/login.html">Вернуться ко входу</a>
   </main>
 </body>
 </html>
- 

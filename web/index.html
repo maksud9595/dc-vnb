@@ -6,8 +6,8 @@
   <meta name="theme-color" content="#153451">
   <title>ДС - ВНБ | Библиотека ВНД</title>
   <link rel="icon" href="/assets/logo_icon.png">
-  <link rel="stylesheet" href="/assets/styles.css?v=4">
-  <script src="/assets/app.js?v=7" defer></script>
+  <link rel="stylesheet" href="/assets/styles.css">
+  <script src="/assets/app.js" defer></script>
 </head>
 <body class="auth-pending">
   <div class="app-shell">
@@ -17,23 +17,16 @@
         <span><strong>ДС - ВНБ</strong><small data-i18n="brandSubtitle">Библиотека ВНД</small></span>
       </a>
       <nav class="navigation" aria-label="Основная навигация">
-        <div class="nav-group">
-          <button class="nav-link nav-group-toggle" id="primaryNavToggle" type="button" data-nav-group-toggle
-            aria-label="Главная" data-i18n-aria-label="home" title="Главная" aria-expanded="false" aria-controls="primaryNavSubmenu">
-            <span class="nav-icon">
-              <svg class="nav-home-icon" viewBox="0 0 24 24" aria-hidden="true">
-                <path d="m3 10 9-7 9 7M5.5 8.5V21h13V8.5M9.5 21v-7h5v7"></path>
-              </svg>
-            </span>
-            <span data-i18n="home">Главная</span>
-            <svg class="nav-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m3 6 5 5 5-5"></path></svg>
-          </button>
-          <div class="nav-submenu" id="primaryNavSubmenu" hidden>
-            <a class="nav-link nav-sub-link" href="#register" data-section="register"><span class="nav-icon">▤</span><span data-i18n="register">Реестр документов</span></a>
-            <a class="nav-link nav-sub-link" href="#tasks-approvals" data-section="approvals"><span class="nav-icon">✓</span><span data-i18n="myApprovals">Мои согласования</span></a>
-            <a class="nav-link nav-sub-link" href="#tasks" data-section="acknowledgements"><span class="nav-icon nav-icon--image"><img src="/assets/acknowledgement-book.svg" alt=""></span><span data-i18n="acknowledgements">Ознакомление</span><span class="nav-badge" id="acknowledgementBadge" hidden>0</span></a>
-            <a class="nav-link nav-sub-link" href="#projects" data-section="projects"><span class="nav-icon">▧</span><span data-i18n="projects">Проекты документов</span></a>
-          </div>
+        <button class="nav-link nav-link--toggle" type="button" data-section="home" data-nav-toggle="home" aria-expanded="false" aria-controls="primarySections">
+          <span class="nav-icon" aria-hidden="true"><svg class="home-icon" viewBox="0 0 24 24"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-6v-7h-4v7H4a1 1 0 0 1-1-1z"></path></svg></span>
+          <span data-i18n="home">Главная</span>
+          <svg class="nav-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg>
+        </button>
+        <div class="nav-submenu" id="primarySections" hidden>
+          <a class="nav-link nav-link--sub active" href="#register" data-section="register"><span class="nav-icon">▤</span><span data-i18n="register">Реестр документов</span></a>
+          <a class="nav-link nav-link--sub" href="#tasks-approvals" data-section="approvals"><span class="nav-icon">✓</span><span data-i18n="myApprovals">Мои согласования</span></a>
+          <a class="nav-link nav-link--sub" href="#tasks" data-section="acknowledgements"><span class="nav-icon nav-icon--image"><img src="/assets/acknowledgement-book.svg" alt=""></span><span data-i18n="acknowledgements">Ознакомление</span><span class="nav-badge" id="acknowledgementBadge" hidden>0</span></a>
+          <a class="nav-link nav-link--sub" href="#projects" data-section="projects"><span class="nav-icon">▧</span><span data-i18n="projects">Проекты документов</span></a>
         </div>
         <span class="nav-heading" data-i18n="control">Контроль</span>
         <a class="nav-link" href="#review" data-section="review"><span class="nav-icon">◷</span><span data-i18n="reviewDeadlines">Сроки пересмотра</span></a>
@@ -157,7 +150,7 @@
         <small class="helper-text" data-i18n="passwordHint">Не менее 12 символов</small>
       </label>
       <div class="form-grid">
-        <label class="form-field"><span data-i18n="department">Подразделение</span><input name="department" id="newEmployeeDepartment" type="text" maxlength="200" autocomplete="off"></label>
+        <label class="form-field"><span data-i18n="department">Подразделение</span><select name="department" id="newEmployeeDepartment"></select></label>
         <label class="form-field"><span data-i18n="jobTitle">Должность</span><input name="jobTitle" maxlength="200"></label>
       </div>
       <h3 class="section-heading" data-i18n="sectionAccessTitle">Доступные разделы</h3>
@@ -179,20 +172,6 @@
   </dialog>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
   <input id="importFileInput" type="file" accept=".csv,.xlsx" hidden>
-  <dialog id="commentDialog" class="modal">
-    <form id="commentForm">
-      <div class="modal-heading">
-        <div><span class="eyebrow" data-i18n="comments">Комментарии</span><h2 data-i18n="sendCommentTitle">Написать администратору</h2></div>
-        <button class="icon-button" type="button" id="closeCommentDialog" aria-label="Закрыть">×</button>
-      </div>
-      <label class="form-field"><span data-i18n="commentText">Комментарий</span><textarea id="commentText" name="text" rows="5" maxlength="2000" required></textarea></label>
-      <div id="commentError" class="form-error" role="alert"></div>
-      <div class="modal-actions">
-        <button class="button button-outline" type="button" id="cancelCommentDialog" data-i18n="cancel">Отмена</button>
-        <button class="button button-primary" type="submit" data-i18n="sendComment">Отправить</button>
-      </div>
-    </form>
-  </dialog>
   <dialog id="approvalDialog" class="modal">
     <form id="approvalForm">
   <div class="modal-heading"><div><span class="eyebrow" data-i18n="secretaryLabel">Секретарь органа</span><h2 data-i18n="registerApprovalTitle">Реквизиты утверждения</h2></div><button class="icon-button" type="button" id="closeApprovalDialog" aria-label="Закрыть">×</button></div>

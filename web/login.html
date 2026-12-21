@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#153451">
   <title>Вход | Библиотека ВНД</title>
   <link rel="icon" href="/assets/logo_icon.png">
-  <link rel="stylesheet" href="/assets/styles.css?v=6">
+  <link rel="stylesheet" href="/assets/styles.css">
   <script src="/assets/login.js" defer></script>
 </head>
 <body class="login-page">
@@ -24,6 +24,18 @@
         <span>Пароль</span>
         <input name="password" type="password" autocomplete="current-password" maxlength="128" required>
       </label>
+      <div id="totpStep" hidden>
+        <div id="totpSetupInfo" class="totp-setup" hidden>
+          <p><strong>Подключите Google Authenticator</strong></p>
+          <img id="totpQr" alt="QR-код для Google Authenticator">
+          <p class="helper-text">Отсканируйте QR-код или введите ключ вручную:</p>
+          <code id="totpSecret" class="totp-secret"></code>
+        </div>
+        <label class="form-field">
+          <span>6-значный код Google Authenticator</span>
+          <input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}">
+        </label>
+      </div>
       <p class="login-error" id="loginError" role="alert"></p>
       <button class="button button-primary login-submit" type="submit">Войти</button>
     </form>

@@ -26,7 +26,10 @@ form.addEventListener("submit", async (event) => {
       throw new Error(`Сервер вернул неподдерживаемый ответ (HTTP ${response.status}). Перезапустите приложение.`);
     }
     if (!response.ok) throw new Error(result.error || "Не удалось создать администратора");
-    location.replace("/login.html");
+    form.hidden = true;
+    document.querySelector("#totpSetupResult").hidden = false;
+    document.querySelector("#totpSetupQr").src = `data:image/png;base64,${result.qrPngBase64}`;
+    document.querySelector("#totpSetupSecret").textContent = result.secret;
   } catch (error) {
     errorMessage.textContent = error.message || "Не удалось создать администратора";
     submitButton.disabled = false;

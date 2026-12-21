@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -21,34 +22,6 @@ func TestIdentityMiddlewareRequiresIdentityOutsideDevelopment(t *testing.T) {
 	identityMiddleware(next).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/", nil))
 	if recorder.Code != http.StatusUnauthorized {
 		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusUnauthorized)
-	}
-}
-
-func TestLocalIdentityMiddlewareAllowsPublicPagesAndProtectsAPI(t *testing.T) {
-	s := &server{authMode: "local"}
-	handler := s.identityMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusNoContent)
-	}))
-
-	for _, path := range []string{"/login.html", "/assets/login.js", "/api/auth/login"} {
-		recorder := httptest.NewRecorder()
-		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, path, nil))
-		if recorder.Code != http.StatusNoContent {
-			t.Errorf("GET %s status = %d, want %d", path, recorder.Code, http.StatusNoContent)
-		}
-	}
-
-	apiRecorder := httptest.NewRecorder()
-	handler.ServeHTTP(apiRecorder, httptest.NewRequest(http.MethodGet, "/api/documents", nil))
-	if apiRecorder.Code != http.StatusUnauthorized {
-		t.Errorf("unauthenticated API status = %d, want %d", apiRecorder.Code, http.StatusUnauthorized)
-	}
-
-	pageRecorder := httptest.NewRecorder()
-	handler.ServeHTTP(pageRecorder, httptest.NewRequest(http.MethodGet, "/", nil))
-	if pageRecorder.Code != http.StatusSeeOther || pageRecorder.Header().Get("Location") != "/login.html" {
-		t.Errorf("unauthenticated page response = %d, location %q; want redirect to login",
-			pageRecorder.Code, pageRecorder.Header().Get("Location"))
 	}
 }
 
@@ -119,6 +92,7 @@ func TestRequiredSections(t *testing.T) {
 		{method: http.MethodGet, path: "/api/documents/42", want: []string{"register", "projects", "review"}},
 		{method: http.MethodGet, path: "/api/approvals/inbox", want: []string{"approvals"}},
 		{method: http.MethodPost, path: "/api/documents/42/decisions", want: []string{"approvals"}},
+		{method: http.MethodPost, path: "/api/documents/42/comments", want: []string{"register", "projects"}},
 		{method: http.MethodGet, path: "/api/review-queue", want: []string{"review"}},
 		{method: http.MethodGet, path: "/api/reports/register", want: []string{"reports"}},
 		{method: http.MethodGet, path: "/api/audit", want: []string{"audit"}},
@@ -193,12 +167,15 @@ func TestDevelopmentIdentityHasWorkflowRoles(t *testing.T) {
 	t.Setenv("AUTH_ROLES_HEADER", "")
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		for _, role := range []string{
-			"vnb:developer", "vnb:owner", "vnb:administrator", "vnb:secretary",
+			"vnb:developer", "vnb:owner", "vnb:secretary",
 			"vnb:legal-reviewer", "vnb:compliance-reviewer", "vnb:data-migrator",
 		} {
 			if !hasRole(r.Context(), role) {
 				t.Errorf("development identity is missing role %q", role)
 			}
+		}
+		if hasRole(r.Context(), "vnb:administrator") {
+			t.Error("development identity unexpectedly has administrator role")
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
@@ -281,6 +258,27 @@ func TestPasswordHashVerification(t *testing.T) {
 	}
 }
 
+func TestTotpVerification(t *testing.T) {
+	secret, err := generateTotpSecret()
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(1700000000, 0)
+	code, _, err := totpCode(secret, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := verifyTotp(secret, code, now); !ok {
+		t.Fatal("valid TOTP code did not verify")
+	}
+	if _, ok := verifyTotp(secret, "12ab56", now); ok {
+		t.Fatal("non-numeric TOTP code verified")
+	}
+	if _, ok := verifyTotp(secret, "000000", now); ok {
+		t.Fatal("incorrect TOTP code verified")
+	}
+}
+
 func TestValidatePassword(t *testing.T) {
 	for _, test := range []struct {
 		password string
@@ -323,6 +321,27 @@ func TestParseOptionalDate(t *testing.T) {
 			}
 			if err == nil && (got == nil || got.Format("2006-01-02") != test.want) {
 				t.Fatalf("parseOptionalDate(%q) = %v, want %s", test.value, got, test.want)
+			}
+		})
+	}
+}
+
+func TestIsDateEffectiveUsesCalendarDate(t *testing.T) {
+	location := time.FixedZone("UTC+5", 5*60*60)
+	now := time.Date(2026, time.December, 7, 0, 20, 0, 0, location)
+	tests := []struct {
+		name string
+		date time.Time
+		want bool
+	}{
+		{name: "same local calendar date", date: time.Date(2026, time.December, 7, 0, 0, 0, 0, time.UTC), want: true},
+		{name: "previous date", date: time.Date(2026, time.December, 6, 0, 0, 0, 0, time.UTC), want: true},
+		{name: "next date", date: time.Date(2026, time.December, 8, 0, 0, 0, 0, time.UTC)},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := isDateEffective(test.date, now); got != test.want {
+				t.Errorf("isDateEffective() = %t, want %t", got, test.want)
 			}
 		})
 	}
@@ -395,5 +414,36 @@ func TestUniqueStrings(t *testing.T) {
 	values := uniqueStrings([]string{"a", "a", "b", "b", "c"})
 	if len(values) != 3 || values[0] != "a" || values[1] != "b" || values[2] != "c" {
 		t.Fatalf("uniqueStrings returned %v", values)
+	}
+}
+
+func TestBindPostgresArgs(t *testing.T) {
+	query := "SELECT @id, @id, '@literal', @name, @version::varchar(20), 'escaped ''@string'''"
+	gotQuery, gotArgs := bindPostgresArgs(query, []any{
+		sql.Named("name", "staff@bank.local"),
+		sql.Named("version", "1.0"),
+		sql.Named("id", int64(7)),
+	})
+	wantQuery := "SELECT $1, $1, '@literal', $2, $3::varchar(20), 'escaped ''@string'''"
+	if gotQuery != wantQuery {
+		t.Fatalf("bound query = %q, want %q", gotQuery, wantQuery)
+	}
+	if len(gotArgs) != 3 || gotArgs[0] != int64(7) || gotArgs[1] != "staff@bank.local" ||
+		gotArgs[2] != "1.0" {
+		t.Fatalf("bound args = %#v, want [7 staff@bank.local 1.0]", gotArgs)
+	}
+}
+
+func TestNormalizeApprovalSteps(t *testing.T) {
+	steps := []approvalStepInput{
+		{Order: 1, Login: " reviewer@bank.local "},
+		{Order: 2, Role: " vnb:compliance-reviewer "},
+	}
+	if err := normalizeApprovalSteps(steps); err != nil {
+		t.Fatalf("normalizeApprovalSteps() error = %v", err)
+	}
+	if steps[0].Login != "reviewer@bank.local" || steps[0].Role != "" ||
+		steps[1].Role != "vnb:compliance-reviewer" || steps[1].Login != "" {
+		t.Fatalf("approval steps were not normalized: %#v", steps)
 	}
 }

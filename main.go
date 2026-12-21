@@ -16,16 +16,19 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
-	_ "github.com/microsoft/go-mssqldb"
+	_ "github.com/lib/pq"
 )
 
 type server struct {
-	db                  *sql.DB
+	db                  *postgresDB
 	authMode            string
 	sessionCookieSecure bool
+	pendingTotpMu       sync.Mutex
+	pendingTotp         map[string]totpChallenge
 }
 
 type identityKey struct{}
@@ -88,15 +91,10 @@ func main() {
 		db:                  db,
 		authMode:            authMode,
 		sessionCookieSecure: env("AUTH_COOKIE_SECURE", "false") == "true",
-	}
-	if err := s.ensureMethodologyDepartment(context.Background()); err != nil {
-		log.Fatalf("configure methodology department: %v", err)
+		pendingTotp:         make(map[string]totpChallenge),
 	}
 	if err := s.ensureSectionPermissions(context.Background()); err != nil {
 		log.Fatalf("configure section permissions: %v", err)
-	}
-	if err := s.ensureDocumentComments(context.Background()); err != nil {
-		log.Fatalf("configure document comments: %v", err)
 	}
 	if authMode == "local" {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -110,6 +108,7 @@ func main() {
 	mux.HandleFunc("GET /api/auth/mode", s.authModeInfo)
 	mux.HandleFunc("GET /api/auth/me", s.authMe)
 	mux.HandleFunc("POST /api/auth/login", s.authLogin)
+	mux.HandleFunc("POST /api/auth/totp/confirm", s.authTotpConfirm)
 	mux.HandleFunc("POST /api/auth/logout", s.authLogout)
 	mux.HandleFunc("GET /api/auth/setup/status", s.authSetupStatus)
 	mux.HandleFunc("POST /api/auth/setup", s.authSetup)
@@ -120,6 +119,7 @@ func main() {
 	mux.HandleFunc("GET /api/documents", s.listDocuments)
 	mux.HandleFunc("POST /api/documents", s.createDocument)
 	mux.HandleFunc("GET /api/documents/{id}", s.getDocument)
+	mux.HandleFunc("POST /api/documents/{id}/comments", s.addDocumentComment)
 	mux.HandleFunc("POST /api/documents/{id}/files", s.uploadDocumentFile)
 	mux.HandleFunc("GET /api/documents/{id}/files/{fileId}", s.downloadDocumentFile)
 	mux.HandleFunc("GET /api/documents/{id}/files/{fileId}/preview", s.versionFilePreview)
@@ -131,8 +131,6 @@ func main() {
 	mux.HandleFunc("GET /api/acknowledgements/inbox", s.acknowledgementInbox)
 	mux.HandleFunc("GET /api/notifications", s.notificationsInbox)
 	mux.HandleFunc("POST /api/notifications/{id}/read", s.markNotificationRead)
-	mux.HandleFunc("GET /api/documents/{id}/comments", s.listDocumentComments)
-	mux.HandleFunc("POST /api/documents/{id}/comments", s.createDocumentComment)
 	mux.HandleFunc("GET /api/regulatory-acts", s.listRegulatoryActs)
 	mux.HandleFunc("POST /api/regulatory-acts", s.createRegulatoryAct)
 	mux.HandleFunc("PUT /api/regulatory-acts/{id}/status", s.updateRegulatoryActStatus)
@@ -270,7 +268,7 @@ func requiredSections(r *http.Request) []string {
 	case strings.HasPrefix(path, "/api/documents/"):
 		switch {
 		case strings.HasSuffix(path, "/comments"):
-			return []string{"register", "projects", "review"}
+			return []string{"register", "projects"}
 		case strings.HasSuffix(path, "/decisions"):
 			return []string{"approvals"}
 		case strings.HasSuffix(path, "/acknowledge"):
@@ -303,30 +301,32 @@ func requiredSections(r *http.Request) []string {
 
 func (s *server) ensureSectionPermissions(ctx context.Context) error {
 	if _, err := s.db.ExecContext(ctx, `
-		IF OBJECT_ID(N'dbo.employee_section_settings', N'U') IS NULL
-		BEGIN
-			CREATE TABLE dbo.employee_section_settings (
-				employee_login NVARCHAR(200) NOT NULL CONSTRAINT PK_employee_section_settings PRIMARY KEY,
-				configured_by NVARCHAR(200) NOT NULL,
-				configured_at DATETIME2(0) NOT NULL CONSTRAINT DF_employee_section_settings_configured_at DEFAULT (SYSUTCDATETIME()),
-				CONSTRAINT FK_employee_section_settings_employee FOREIGN KEY (employee_login)
-					REFERENCES dbo.employees(login) ON DELETE CASCADE
-			);
-		END;
-		IF OBJECT_ID(N'dbo.employee_section_permissions', N'U') IS NULL
-		BEGIN
-			CREATE TABLE dbo.employee_section_permissions (
-				employee_login NVARCHAR(200) NOT NULL,
-				section_key NVARCHAR(40) NOT NULL,
-				granted_by NVARCHAR(200) NOT NULL,
-				granted_at DATETIME2(0) NOT NULL CONSTRAINT DF_employee_section_permissions_granted_at DEFAULT (SYSUTCDATETIME()),
-				CONSTRAINT PK_employee_section_permissions PRIMARY KEY (employee_login, section_key),
-				CONSTRAINT FK_employee_section_permissions_employee FOREIGN KEY (employee_login)
-					REFERENCES dbo.employee_section_settings(employee_login) ON DELETE CASCADE,
-				CONSTRAINT CK_employee_section_permissions_section CHECK (section_key IN
-					(N'home',N'register',N'approvals',N'acknowledgements',N'projects',N'review',N'requirements',N'reports',N'audit'))
-			);
-		END;`); err != nil {
+		CREATE TABLE IF NOT EXISTS document_comments (
+			id BIGSERIAL PRIMARY KEY,
+			document_id BIGINT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+			author_login VARCHAR(200) NOT NULL,
+			comment TEXT NOT NULL,
+			created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+		)`); err != nil {
+		return fmt.Errorf("create document comments table: %w", err)
+	}
+	if _, err := s.db.ExecContext(ctx, `
+		CREATE TABLE IF NOT EXISTS employee_section_settings (
+			employee_login VARCHAR(200) PRIMARY KEY REFERENCES employees(login) ON DELETE CASCADE,
+			configured_by VARCHAR(200) NOT NULL,
+			configured_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+		)`); err != nil {
+		return fmt.Errorf("create section settings table: %w", err)
+	}
+	if _, err := s.db.ExecContext(ctx, `
+		CREATE TABLE IF NOT EXISTS employee_section_permissions (
+			employee_login VARCHAR(200) NOT NULL REFERENCES employee_section_settings(employee_login) ON DELETE CASCADE,
+			section_key VARCHAR(40) NOT NULL CHECK (section_key IN
+				('home','register','approvals','acknowledgements','projects','review','requirements','reports','audit')),
+			granted_by VARCHAR(200) NOT NULL,
+			granted_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			PRIMARY KEY (employee_login, section_key)
+		)`); err != nil {
 		return fmt.Errorf("create section permission tables: %w", err)
 	}
 	return nil
@@ -341,8 +341,12 @@ func (s *server) sectionPermissionMiddleware(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if hasRole(r.Context(), "vnb:administrator") {
-			ctx := context.WithValue(r.Context(), sectionPermissionsKey{}, effectiveEmployeeSections(r.Context(), nil))
+		if s.authMode == "development" || hasRole(r.Context(), "vnb:administrator") {
+			sections := effectiveEmployeeSections(r.Context(), nil)
+			if s.authMode == "development" && !hasRole(r.Context(), "vnb:administrator") {
+				sections = append([]string(nil), managedEmployeeSections...)
+			}
+			ctx := context.WithValue(r.Context(), sectionPermissionsKey{}, sections)
 			ctx = context.WithValue(ctx, sectionPermissionsConfiguredKey{}, false)
 			next.ServeHTTP(w, r.WithContext(ctx))
 			return
@@ -350,9 +354,9 @@ func (s *server) sectionPermissionMiddleware(next http.Handler) http.Handler {
 		rows, err := s.db.QueryContext(r.Context(), `
 			SELECT CASE WHEN e.login IS NULL OR setting.employee_login IS NOT NULL THEN 1 ELSE 0 END, p.section_key
 			FROM (VALUES (1)) AS seed(value)
-			LEFT JOIN dbo.employees e ON e.login=@login
-			LEFT JOIN dbo.employee_section_settings setting ON setting.employee_login=@login
-			LEFT JOIN dbo.employee_section_permissions p ON p.employee_login=@login
+			LEFT JOIN employees e ON e.login=@login
+			LEFT JOIN employee_section_settings setting ON setting.employee_login=@login
+			LEFT JOIN employee_section_permissions p ON p.employee_login=@login
 			ORDER BY p.section_key`,
 			sql.Named("login", login))
 		if err != nil {
@@ -451,112 +455,42 @@ func sectionCanAccessDocument(ctx context.Context, status string, reviewAt *time
 	return !reviewAt.After(time.Now().AddDate(0, 0, 60))
 }
 
-func openDatabase() (*sql.DB, error) {
+func openDatabase() (*postgresDB, error) {
 	host := env("DB_HOST", "localhost")
-	port, err := strconv.Atoi(env("DB_PORT", "1433"))
+	port, err := strconv.Atoi(env("DB_PORT", "5433"))
 	if err != nil || port < 1 || port > 65535 {
 		return nil, errors.New("DB_PORT must be a valid TCP port")
 	}
-	encrypt := env("DB_ENCRYPT", "disable")
-	if encrypt != "disable" && encrypt != "true" && encrypt != "false" {
-		return nil, errors.New("DB_ENCRYPT must be disable, true or false")
+	sslmode := env("DB_SSLMODE", "disable")
+	switch sslmode {
+	case "disable", "allow", "prefer", "require", "verify-ca", "verify-full":
+	default:
+		return nil, errors.New("DB_SSLMODE must be a valid PostgreSQL SSL mode")
 	}
 	q := url.Values{}
-	q.Set("database", env("DB_NAME", "DS_VNB"))
-	q.Set("encrypt", encrypt)
-	if trust := os.Getenv("DB_TRUST_CERT"); trust != "" {
-		q.Set("TrustServerCertificate", trust)
-	}
+	q.Set("sslmode", sslmode)
 	u := &url.URL{
-		Scheme:   "sqlserver",
-		User:     url.UserPassword(env("DB_USER", "sa"), os.Getenv("DB_PASSWORD")),
+		Scheme:   "postgres",
+		User:     url.UserPassword(env("DB_USER", "vnb"), os.Getenv("DB_PASSWORD")),
 		Host:     net.JoinHostPort(host, strconv.Itoa(port)),
+		Path:     "/" + env("DB_NAME", "vnb"),
 		RawQuery: q.Encode(),
 	}
-	db, err := sql.Open("sqlserver", u.String())
+	rawDB, err := sql.Open("postgres", u.String())
 	if err != nil {
-		return nil, fmt.Errorf("configure SQL Server connection: %w", err)
+		return nil, fmt.Errorf("configure PostgreSQL connection: %w", err)
 	}
-	db.SetMaxOpenConns(50)
-	db.SetMaxIdleConns(10)
-	db.SetConnMaxLifetime(30 * time.Minute)
+	rawDB.SetMaxOpenConns(50)
+	rawDB.SetMaxIdleConns(10)
+	rawDB.SetConnMaxLifetime(30 * time.Minute)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if err := db.PingContext(ctx); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("connect to SQL Server: %w", err)
+	if err := rawDB.PingContext(ctx); err != nil {
+		rawDB.Close()
+		return nil, fmt.Errorf("connect to PostgreSQL: %w", err)
 	}
-	return db, nil
-}
-
-func (s *server) ensureMethodologyDepartment(ctx context.Context) error {
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
-	if err != nil {
-		return fmt.Errorf("begin department update: %w", err)
-	}
-	defer tx.Rollback()
-
-	var methodologyID, legacyID sql.NullInt64
-	if err := tx.QueryRowContext(ctx, `
-		SELECT id FROM dbo.departments WITH (UPDLOCK, HOLDLOCK) WHERE name=N'Методология'`).
-		Scan(&methodologyID); err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("find methodology department: %w", err)
-	}
-	if err := tx.QueryRowContext(ctx, `
-		SELECT id FROM dbo.departments WITH (UPDLOCK, HOLDLOCK) WHERE name=N'Методолог'`).
-		Scan(&legacyID); err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("find misspelled methodology department: %w", err)
-	}
-
-	if !methodologyID.Valid && legacyID.Valid {
-		if _, err := tx.ExecContext(ctx, `UPDATE dbo.departments SET name=N'Методология' WHERE id=@id`,
-			sql.Named("id", legacyID.Int64)); err != nil {
-			return fmt.Errorf("rename methodology department: %w", err)
-		}
-		methodologyID = legacyID
-		legacyID.Valid = false
-	}
-	if !methodologyID.Valid {
-		if err := tx.QueryRowContext(ctx, `
-			INSERT INTO dbo.departments (name, code)
-			OUTPUT INSERTED.id VALUES (N'Методология', N'МЕТОД')`).Scan(&methodologyID); err != nil {
-			return fmt.Errorf("add methodology department: %w", err)
-		}
-	}
-
-	if legacyID.Valid {
-		if _, err := tx.ExecContext(ctx, `
-			DELETE legacy FROM dbo.document_targets legacy
-			WHERE legacy.department_id=@legacy
-				AND EXISTS (
-					SELECT 1 FROM dbo.document_targets current
-					WHERE current.document_id=legacy.document_id
-						AND current.department_id=@methodology
-						AND (current.employee=legacy.employee OR (current.employee IS NULL AND legacy.employee IS NULL))
-						AND (current.job_title=legacy.job_title OR (current.job_title IS NULL AND legacy.job_title IS NULL))
-				);
-			DELETE legacy FROM dbo.required_documents legacy
-			WHERE legacy.department_id=@legacy
-				AND EXISTS (
-					SELECT 1 FROM dbo.required_documents current
-					WHERE current.document_id=legacy.document_id
-						AND current.department_id=@methodology
-						AND (current.job_title=legacy.job_title OR (current.job_title IS NULL AND legacy.job_title IS NULL))
-				);
-			UPDATE dbo.documents SET department_id=@methodology WHERE department_id=@legacy;
-			UPDATE dbo.employees SET department_id=@methodology WHERE department_id=@legacy;
-			UPDATE dbo.document_targets SET department_id=@methodology WHERE department_id=@legacy;
-			UPDATE dbo.required_documents SET department_id=@methodology WHERE department_id=@legacy;
-			DELETE FROM dbo.departments WHERE id=@legacy`,
-			sql.Named("legacy", legacyID.Int64), sql.Named("methodology", methodologyID.Int64)); err != nil {
-			return fmt.Errorf("replace misspelled methodology department: %w", err)
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit methodology department update: %w", err)
-	}
-	return nil
+	return &postgresDB{DB: rawDB}, nil
 }
 
 func (s *server) health(w http.ResponseWriter, r *http.Request) {
@@ -574,10 +508,10 @@ func (s *server) dashboard(w http.ResponseWriter, r *http.Request) {
 	restricted := hasRole(r.Context(), "vnb:restricted", "vnb:administrator", "vnb:auditor")
 	err := s.db.QueryRowContext(r.Context(), `
 		SELECT
-			COALESCE(SUM(CASE WHEN status = N'Действует' THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN status = N'На согласовании' THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN status = N'На пересмотре' OR (status = N'Действует' AND review_at < CAST(GETDATE() AS date)) THEN 1 ELSE 0 END), 0)
-		FROM dbo.documents WHERE (@restricted = 1 OR access_level = N'Общего доступа')`,
+			COALESCE(SUM(CASE WHEN status = 'Действует' THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN status = 'На согласовании' THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN status = 'На пересмотре' OR (status = 'Действует' AND review_at < CAST(CURRENT_TIMESTAMP AS date)) THEN 1 ELSE 0 END), 0)
+		FROM documents WHERE (@restricted = TRUE OR access_level = 'Общего доступа')`,
 		sql.Named("restricted", restricted)).Scan(&result.ActiveDocuments, &result.PendingApproval, &result.NeedsReview)
 	if err != nil {
 		log.Printf("dashboard query failed: %v", err)
@@ -587,8 +521,8 @@ func (s *server) dashboard(w http.ResponseWriter, r *http.Request) {
 	err = s.db.QueryRowContext(r.Context(), `
 		SELECT COALESCE(CAST(100.0 * SUM(CASE WHEN acknowledged_at IS NOT NULL THEN 1 ELSE 0 END)
 			/ NULLIF(COUNT(*), 0) AS int), 0)
-		FROM dbo.acknowledgements a INNER JOIN dbo.documents d ON d.id = a.document_id
-		WHERE a.version = d.version AND (@restricted = 1 OR d.access_level = N'Общего доступа')`,
+		FROM acknowledgements a INNER JOIN documents d ON d.id = a.document_id
+		WHERE a.version = d.version AND (@restricted = TRUE OR d.access_level = 'Общего доступа')`,
 		sql.Named("restricted", restricted)).Scan(&result.Acknowledged)
 	if err != nil {
 		log.Printf("acknowledgement dashboard query failed: %v", err)
@@ -597,12 +531,12 @@ func (s *server) dashboard(w http.ResponseWriter, r *http.Request) {
 	}
 	actor := r.Context().Value(identityKey{}).(string)
 	err = s.db.QueryRowContext(r.Context(), `
-		SELECT COUNT(*) FROM dbo.acknowledgements a
-		INNER JOIN dbo.documents d ON d.id = a.document_id
+		SELECT COUNT(*) FROM acknowledgements a
+		INNER JOIN documents d ON d.id = a.document_id
 		WHERE a.employee = @actor AND a.acknowledged_at IS NULL
-			AND d.status = N'Действует'
+			AND d.status = 'Действует'
 			AND a.version = d.version
-			AND (@restricted = 1 OR d.access_level = N'Общего доступа')`,
+			AND (@restricted = TRUE OR d.access_level = 'Общего доступа')`,
 		sql.Named("actor", actor), sql.Named("restricted", restricted)).Scan(&result.MyAcknowledgements)
 	if err != nil {
 		log.Printf("pending acknowledgement query failed: %v", err)
@@ -614,7 +548,7 @@ func (s *server) dashboard(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) documentTypes(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.db.QueryContext(r.Context(), `
-		SELECT id, name FROM dbo.document_types WHERE is_active = 1 ORDER BY sort_order, name`)
+		SELECT id, name FROM document_types WHERE is_active = TRUE ORDER BY sort_order, name`)
 	if err != nil {
 		log.Printf("document type query failed: %v", err)
 		writeError(w, http.StatusInternalServerError, "не удалось загрузить виды документов")
@@ -645,7 +579,7 @@ func (s *server) documentTypes(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) departments(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.db.QueryContext(r.Context(), `
-		SELECT id, name FROM dbo.departments WHERE name <> N'Test' ORDER BY name`)
+		SELECT id, name FROM departments ORDER BY name`)
 	if err != nil {
 		log.Printf("department query failed: %v", err)
 		writeError(w, http.StatusInternalServerError, "не удалось загрузить подразделения")
@@ -690,25 +624,26 @@ func (s *server) listDocuments(w http.ResponseWriter, r *http.Request) {
 	}
 
 	sqlQuery := `
-		SELECT TOP (200) d.id, d.reg_number, d.title, t.name, dep.name,
+		SELECT d.id, d.reg_number, d.title, t.name, dep.name,
 			d.version, d.status, d.access_level, d.approved_at, d.effective_at,
-			d.review_at, d.summary, d.keywords, COALESCE(NULLIF(d.approval_number, N''), d.approval_body),
+			d.review_at, d.summary, d.keywords, COALESCE(NULLIF(d.approval_number, ''), d.approval_body),
 			d.approval_date, d.developer
-		FROM dbo.documents d
-		INNER JOIN dbo.document_types t ON t.id = d.type_id
-		INNER JOIN dbo.departments dep ON dep.id = d.department_id
-		WHERE (@q = N'' OR d.title LIKE N'%' + @q + N'%' OR d.reg_number LIKE N'%' + @q + N'%'
-			OR d.keywords LIKE N'%' + @q + N'%' OR d.summary LIKE N'%' + @q + N'%'
-			OR EXISTS (SELECT 1 FROM dbo.document_search_content c
+		FROM documents d
+		INNER JOIN document_types t ON t.id = d.type_id
+		INNER JOIN departments dep ON dep.id = d.department_id
+		WHERE (@q = '' OR d.title LIKE '%' || @q || '%' OR d.reg_number LIKE '%' || @q || '%'
+			OR d.keywords LIKE '%' || @q || '%' OR d.summary LIKE '%' || @q || '%'
+			OR EXISTS (SELECT 1 FROM document_search_content c
 				WHERE c.document_id = d.id AND c.version = d.version
-					AND c.extracted_text LIKE N'%' + @q + N'%'))
-			AND (@status = N'' OR d.status = @status)
-			AND (@type = N'' OR t.name = @type)
-			AND (@owner = N'' OR dep.name = @owner)
-			AND (@effectiveYear = 0 OR YEAR(d.effective_at) = @effectiveYear)
-			AND (@restricted = 1 OR d.access_level = N'Общего доступа')
-			AND (@archive = 1 OR d.status <> N'Утратил силу')
-		ORDER BY CASE WHEN d.status = N'Действует' THEN 0 ELSE 1 END, d.reg_number`
+					AND c.extracted_text LIKE '%' || @q || '%'))
+			AND (@status = '' OR d.status = @status)
+			AND (@type = '' OR t.name = @type)
+			AND (@owner = '' OR dep.name = @owner)
+			AND (@effectiveYear = 0 OR EXTRACT(YEAR FROM d.effective_at)::integer = @effectiveYear)
+			AND (@restricted = TRUE OR d.access_level = 'Общего доступа')
+			AND (@archive = TRUE OR d.status <> 'Утратил силу')
+		ORDER BY CASE WHEN d.status = 'Действует' THEN 0 ELSE 1 END, d.reg_number
+		LIMIT 200`
 	rows, err := s.db.QueryContext(r.Context(), sqlQuery, sql.Named("q", query),
 		sql.Named("status", status), sql.Named("type", typeName), sql.Named("owner", owner),
 		sql.Named("effectiveYear", effectiveYear), sql.Named("archive", archive),
@@ -749,12 +684,12 @@ func (s *server) getDocument(w http.ResponseWriter, r *http.Request) {
 	d, err := scanDocument(s.db.QueryRowContext(r.Context(), `
 		SELECT d.id, d.reg_number, d.title, t.name, dep.name, d.version,
 			d.status, d.access_level, d.approved_at, d.effective_at, d.review_at,
-			d.summary, d.keywords, COALESCE(NULLIF(d.approval_number, N''), d.approval_body),
+			d.summary, d.keywords, COALESCE(NULLIF(d.approval_number, ''), d.approval_body),
 			d.approval_date, d.developer
-		FROM dbo.documents d
-		INNER JOIN dbo.document_types t ON t.id = d.type_id
-		INNER JOIN dbo.departments dep ON dep.id = d.department_id
-		WHERE d.id = @id AND (@restricted = 1 OR d.access_level = N'Общего доступа')`,
+		FROM documents d
+		INNER JOIN document_types t ON t.id = d.type_id
+		INNER JOIN departments dep ON dep.id = d.department_id
+		WHERE d.id = @id AND (@restricted = TRUE OR d.access_level = 'Общего доступа')`,
 		sql.Named("id", id), sql.Named("restricted", restricted)))
 	if errors.Is(err, sql.ErrNoRows) {
 		writeError(w, http.StatusNotFound, "документ не найден")
@@ -781,7 +716,7 @@ func (s *server) getDocument(w http.ResponseWriter, r *http.Request) {
 	}
 	err = s.db.QueryRowContext(r.Context(), `
 		SELECT COUNT(*), COALESCE(SUM(CASE WHEN a.acknowledged_at IS NOT NULL THEN 1 ELSE 0 END), 0)
-		FROM dbo.acknowledgements a INNER JOIN dbo.documents d ON d.id = a.document_id
+		FROM acknowledgements a INNER JOIN documents d ON d.id = a.document_id
 		WHERE a.document_id = @id AND a.version = d.version`, sql.Named("id", id)).
 		Scan(&acknowledgementCount.Required, &acknowledgementCount.Completed)
 	if err != nil {
@@ -793,7 +728,7 @@ func (s *server) getDocument(w http.ResponseWriter, r *http.Request) {
 		acknowledgementCount.Percent = acknowledgementCount.Completed * 100 / acknowledgementCount.Required
 	}
 	rows, err := s.db.QueryContext(r.Context(), `
-		SELECT version, created_at, status FROM dbo.document_versions
+		SELECT version, created_at, status FROM document_versions
 		WHERE document_id = @id ORDER BY created_at DESC`, sql.Named("id", id))
 	if err != nil {
 		log.Printf("document version query failed: %v", err)
@@ -818,7 +753,7 @@ func (s *server) getDocument(w http.ResponseWriter, r *http.Request) {
 	}
 	fileRows, err := s.db.QueryContext(r.Context(), `
 		SELECT id, version, file_name, mime_type, file_size, file_sha256, category, language, created_at
-		FROM dbo.document_files WHERE document_id = @id ORDER BY created_at DESC`, sql.Named("id", id))
+		FROM document_files WHERE document_id = @id ORDER BY created_at DESC`, sql.Named("id", id))
 	if err != nil {
 		log.Printf("document file list query failed: %v", err)
 		writeError(w, http.StatusInternalServerError, "не удалось загрузить список файлов")
@@ -853,10 +788,97 @@ func (s *server) getDocument(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "не удалось загрузить связанные требования")
 		return
 	}
+	type comment struct {
+		ID        int64     `json:"id"`
+		Author    string    `json:"author"`
+		Text      string    `json:"text"`
+		CreatedAt time.Time `json:"createdAt"`
+	}
+	commentRows, err := s.db.QueryContext(r.Context(), `
+		SELECT c.id, COALESCE(NULLIF(e.display_name, ''), c.author_login), c.comment, c.created_at
+		FROM document_comments c
+		LEFT JOIN employees e ON e.login = c.author_login
+		WHERE c.document_id = @id
+		ORDER BY c.created_at ASC, c.id ASC`, sql.Named("id", id))
+	if err != nil {
+		log.Printf("document comments query failed: %v", err)
+		writeError(w, http.StatusInternalServerError, "не удалось загрузить комментарии")
+		return
+	}
+	defer commentRows.Close()
+	comments := make([]comment, 0)
+	for commentRows.Next() {
+		var c comment
+		if err := commentRows.Scan(&c.ID, &c.Author, &c.Text, &c.CreatedAt); err != nil {
+			log.Printf("document comments scan failed: %v", err)
+			writeError(w, http.StatusInternalServerError, "ошибка чтения комментариев")
+			return
+		}
+		comments = append(comments, c)
+	}
+	if err := commentRows.Err(); err != nil {
+		log.Printf("document comments iteration failed: %v", err)
+		writeError(w, http.StatusInternalServerError, "ошибка чтения комментариев")
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"document": d, "versions": versions, "files": files,
 		"acknowledgements": acknowledgementCount, "relations": relations, "regulations": actLinks,
+		"comments": comments,
 	})
+}
+
+func (s *server) addDocumentComment(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r, "id")
+	if !ok {
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+	var input struct {
+		Text string `json:"text"`
+	}
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&input); err != nil {
+		writeError(w, http.StatusBadRequest, "некорректные данные комментария")
+		return
+	}
+	input.Text = strings.TrimSpace(input.Text)
+	if input.Text == "" || len([]rune(input.Text)) > 2000 {
+		writeError(w, http.StatusBadRequest, "комментарий должен содержать от 1 до 2000 символов")
+		return
+	}
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		writeError(w, http.StatusBadRequest, "переданы лишние данные после комментария")
+		return
+	}
+	var exists int
+	if err := s.db.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM documents WHERE id = @id`,
+		sql.Named("id", id)).Scan(&exists); err != nil {
+		writeError(w, http.StatusInternalServerError, "не удалось проверить документ")
+		return
+	}
+	if exists == 0 {
+		writeError(w, http.StatusNotFound, "документ не найден")
+		return
+	}
+	actor := identity(r.Context())
+	var commentID int64
+	if err := s.db.QueryRowContext(r.Context(), `
+		INSERT INTO document_comments (document_id, author_login, comment)
+		VALUES (@id, @actor, @text)
+		RETURNING id`,
+		sql.Named("id", id), sql.Named("actor", actor), sql.Named("text", input.Text)).Scan(&commentID); err != nil {
+		log.Printf("document comment insert failed: %v", err)
+		writeError(w, http.StatusInternalServerError, "не удалось сохранить комментарий")
+		return
+	}
+	if err := insertAudit(r.Context(), s.db, actor, "Добавлен комментарий к документу", "document", id, clientIP(r)); err != nil {
+		log.Printf("document comment audit failed: %v", err)
+		writeError(w, http.StatusInternalServerError, "не удалось записать комментарий в журнал аудита")
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"id": commentID})
 }
 
 func (s *server) createDocument(w http.ResponseWriter, r *http.Request) {
@@ -917,10 +939,9 @@ func (s *server) createDocument(w http.ResponseWriter, r *http.Request) {
 
 	var typeCode, departmentCode string
 	err = tx.QueryRowContext(r.Context(), `
-		SELECT t.code, dep.code FROM dbo.document_types t
-		CROSS JOIN dbo.departments dep
-		WHERE t.id = @typeID AND t.is_active = 1 AND dep.id = @departmentID
-			AND dep.name <> N'Test'`,
+		SELECT t.code, dep.code FROM document_types t
+		CROSS JOIN departments dep
+		WHERE t.id = @typeID AND t.is_active = TRUE AND dep.id = @departmentID`,
 		sql.Named("typeID", input.TypeID), sql.Named("departmentID", input.DepartmentID)).Scan(&typeCode, &departmentCode)
 	if errors.Is(err, sql.ErrNoRows) {
 		writeError(w, http.StatusBadRequest, "неизвестный вид документа или подразделение")
@@ -934,10 +955,16 @@ func (s *server) createDocument(w http.ResponseWriter, r *http.Request) {
 
 	prefix := typeCode + "-" + departmentCode
 	var nextNumber int
+	if _, err := tx.ExecContext(r.Context(), `LOCK TABLE documents IN SHARE ROW EXCLUSIVE MODE`); err != nil {
+		log.Printf("document number lock failed: %v", err)
+		writeError(w, http.StatusInternalServerError, "не удалось сформировать номер документа")
+		return
+	}
 	err = tx.QueryRowContext(r.Context(), `
-		SELECT COALESCE(MAX(TRY_CONVERT(int, SUBSTRING(reg_number, LEN(@prefix) + 2, 20))), 0) + 1
-		FROM dbo.documents WITH (UPDLOCK, HOLDLOCK)
-		WHERE reg_number LIKE @prefix + N'-%'`,
+		SELECT COALESCE(MAX(SUBSTRING(reg_number FROM CHAR_LENGTH(@prefix) + 2)::integer), 0) + 1
+		FROM documents
+		WHERE reg_number LIKE @prefix || '-%'
+			AND SUBSTRING(reg_number FROM CHAR_LENGTH(@prefix) + 2) ~ '^[0-9]+$'`,
 		sql.Named("prefix", prefix)).Scan(&nextNumber)
 	if err != nil {
 		log.Printf("document number query failed: %v", err)
@@ -947,11 +974,11 @@ func (s *server) createDocument(w http.ResponseWriter, r *http.Request) {
 	regNumber := fmt.Sprintf("%s-%03d", prefix, nextNumber)
 	var id int64
 	err = tx.QueryRowContext(r.Context(), `
-		INSERT INTO dbo.documents (reg_number, title, type_id, department_id, version,
+		INSERT INTO documents (reg_number, title, type_id, department_id, version,
 			status, access_level, summary, keywords, developer)
-		OUTPUT INSERTED.id
-		VALUES (@regNumber, @title, @typeID, @departmentID, N'0.1', N'Черновик', @accessLevel,
-			@summary, @keywords, @developer)`,
+		VALUES (@regNumber, @title, @typeID, @departmentID, '0.1', 'Черновик', @accessLevel,
+			@summary, @keywords, @developer)
+		RETURNING id`,
 		sql.Named("regNumber", regNumber),
 		sql.Named("title", input.Title), sql.Named("typeID", input.TypeID),
 		sql.Named("departmentID", input.DepartmentID), sql.Named("accessLevel", input.AccessLevel),
@@ -963,16 +990,16 @@ func (s *server) createDocument(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := tx.ExecContext(r.Context(), `
-		INSERT INTO dbo.document_versions (document_id, version, status, changed_by)
-		VALUES (@id, N'0.1', N'Черновик', @developer)`,
+		INSERT INTO document_versions (document_id, version, status, changed_by)
+		VALUES (@id, '0.1', 'Черновик', @developer)`,
 		sql.Named("id", id), sql.Named("developer", actor)); err != nil {
 		log.Printf("document history insert failed: %v", err)
 		writeError(w, http.StatusInternalServerError, "не удалось сохранить историю документа")
 		return
 	}
 	if _, err := tx.ExecContext(r.Context(), `
-		INSERT INTO dbo.audit_log (actor, action, object_type, object_id, ip_address)
-		VALUES (@actor, N'Создание черновика', N'document', @id, @ip)`,
+		INSERT INTO audit_log (actor, action, object_type, object_id, ip_address)
+		VALUES (@actor, 'Создание черновика', 'document', @id, @ip)`,
 		sql.Named("actor", actor), sql.Named("id", id), sql.Named("ip", clientIP(r))); err != nil {
 		log.Printf("document audit insert failed: %v", err)
 		writeError(w, http.StatusInternalServerError, "не удалось сохранить запись аудита")
@@ -1001,12 +1028,12 @@ func (s *server) acknowledge(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback()
 	result, err := tx.ExecContext(r.Context(), `
-		UPDATE dbo.acknowledgements SET acknowledged_at = SYSUTCDATETIME()
+		UPDATE acknowledgements SET acknowledged_at = CURRENT_TIMESTAMP
 		WHERE document_id = @id AND employee = @actor AND version = (
-			SELECT version FROM dbo.documents WHERE id = @id)
+			SELECT version FROM documents WHERE id = @id)
 			AND acknowledged_at IS NULL
-			AND EXISTS (SELECT 1 FROM dbo.documents WHERE id = @id AND status = N'Действует'
-				AND (@restricted = 1 OR access_level = N'Общего доступа'))`,
+			AND EXISTS (SELECT 1 FROM documents WHERE id = @id AND status = 'Действует'
+				AND (@restricted = TRUE OR access_level = 'Общего доступа'))`,
 		sql.Named("id", id), sql.Named("actor", actor),
 		sql.Named("restricted", hasRole(r.Context(), "vnb:restricted", "vnb:administrator", "vnb:auditor")))
 	if err != nil {
@@ -1025,8 +1052,8 @@ func (s *server) acknowledge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, err = tx.ExecContext(r.Context(), `
-		INSERT INTO dbo.audit_log (actor, action, object_type, object_id, ip_address)
-		VALUES (@actor, N'Ознакомление', N'document', @id, @ip)`,
+		INSERT INTO audit_log (actor, action, object_type, object_id, ip_address)
+		VALUES (@actor, 'Ознакомление', 'document', @id, @ip)`,
 		sql.Named("actor", actor), sql.Named("id", id), sql.Named("ip", clientIP(r)))
 	if err != nil {
 		log.Printf("acknowledgement audit insert failed: %v", err)
@@ -1062,7 +1089,7 @@ func identityMiddleware(next http.Handler) http.Handler {
 	header := os.Getenv("AUTH_USER_HEADER")
 	rolesHeader := os.Getenv("AUTH_ROLES_HEADER")
 	development := env("APP_ENV", "development") == "development"
-	devUser := env("AUTH_DEV_USER", "demo@bank.local")
+	devUser := env("AUTH_DEV_USER", "developer@localhost")
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		identity := ""
 		var roles []string
@@ -1074,7 +1101,7 @@ func identityMiddleware(next http.Handler) http.Handler {
 		} else if development {
 			identity = devUser
 			roles = []string{
-				"vnb:developer", "vnb:owner", "vnb:restricted", "vnb:administrator",
+				"vnb:developer", "vnb:owner", "vnb:restricted",
 				"vnb:auditor", "vnb:secretary", "vnb:legal-reviewer", "vnb:compliance-reviewer",
 				"vnb:data-migrator",
 			}

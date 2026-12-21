@@ -75,6 +75,20 @@ type approvalStepInput struct {
 	Required bool   `json:"required"`
 }
 
+func normalizeApprovalSteps(steps []approvalStepInput) error {
+	for i := range steps {
+		step := &steps[i]
+		step.Login = strings.TrimSpace(step.Login)
+		step.Role = strings.TrimSpace(step.Role)
+		if step.Order < 1 || (step.Login == "") == (step.Role == "") ||
+			(step.Login != "" && len([]rune(step.Login)) > 200) ||
+			(step.Role != "" && (!strings.HasPrefix(step.Role, "vnb:") || len(step.Role) > 100)) {
+			return errors.New("каждый шаг должен содержать порядковый номер и учётную запись или роль vnb:*")
+		}
+	}
+	return nil
+}
+
 func (s *server) uploadDocumentFile(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r, "id")
 	if !ok {
@@ -99,7 +113,7 @@ func (s *server) uploadDocumentFile(w http.ResponseWriter, r *http.Request) {
 	var version, status string
 	var access string
 	err = s.db.QueryRowContext(r.Context(), `
-		SELECT version, status, access_level FROM dbo.documents WHERE id = @id`,
+		SELECT version, status, access_level FROM documents WHERE id = @id`,
 		sql.Named("id", id)).Scan(&version, &status, &access)
 	if errors.Is(err, sql.ErrNoRows) {
 		writeError(w, http.StatusNotFound, "документ не найден")
@@ -216,12 +230,12 @@ func (s *server) uploadDocumentFile(w http.ResponseWriter, r *http.Request) {
 	actor := identity(r.Context())
 	var fileID int64
 	err = tx.QueryRowContext(r.Context(), `
-		INSERT INTO dbo.document_files
+		INSERT INTO document_files
 			(document_id, version, file_name, storage_key, mime_type, file_size, file_sha256,
 			 category, language, uploaded_by)
-		OUTPUT INSERTED.id
 		VALUES (@documentID, @version, @fileName, @storageKey, @mimeType, @fileSize, @sha,
-			@category, @language, @actor)`,
+			@category, @language, @actor)
+		RETURNING id`,
 		sql.Named("documentID", id), sql.Named("version", version), sql.Named("fileName", name),
 		sql.Named("storageKey", storageKey), sql.Named("mimeType", mimeType),
 		sql.Named("fileSize", len(data)), sql.Named("sha", digest), sql.Named("category", category),
@@ -238,15 +252,21 @@ func (s *server) uploadDocumentFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := tx.ExecContext(r.Context(), `
-		INSERT INTO dbo.document_search_content (file_id, document_id, version, extracted_text)
-		VALUES (@fileID, @documentID, @version, @text);
-		UPDATE dbo.document_versions
-			SET file_name = @fileName, file_sha256 = @sha
-			WHERE document_id = @documentID AND version = @version`,
+		INSERT INTO document_search_content (file_id, document_id, version, extracted_text)
+		VALUES (@fileID, @documentID, @version, @text)`,
 		sql.Named("fileID", fileID), sql.Named("documentID", id), sql.Named("version", version),
-		sql.Named("text", text), sql.Named("fileName", name), sql.Named("sha", digest)); err != nil {
+		sql.Named("text", text)); err != nil {
 		log.Printf("document text index write failed: %v", err)
 		writeError(w, http.StatusInternalServerError, "не удалось сохранить индекс файла")
+		return
+	}
+	if _, err := tx.ExecContext(r.Context(), `
+		UPDATE document_versions SET file_name = @fileName, file_sha256 = @sha
+		WHERE document_id = @documentID AND version = @version`,
+		sql.Named("fileName", name), sql.Named("sha", digest),
+		sql.Named("documentID", id), sql.Named("version", version)); err != nil {
+		log.Printf("document version file metadata update failed: %v", err)
+		writeError(w, http.StatusInternalServerError, "не удалось сохранить сведения о файле")
 		return
 	}
 	if err := insertAudit(r.Context(), tx, actor, "Загрузка файла", "document", id, clientIP(r)); err != nil {
@@ -279,8 +299,8 @@ func (s *server) downloadDocumentFile(w http.ResponseWriter, r *http.Request) {
 		SELECT f.id, f.version, f.file_name, f.mime_type, f.file_size,
 			f.file_sha256, f.category, f.language, f.created_at, f.storage_key,
 			d.access_level, d.status, d.review_at
-		FROM dbo.document_files f
-		INNER JOIN dbo.documents d ON d.id = f.document_id
+		FROM document_files f
+		INNER JOIN documents d ON d.id = f.document_id
 		WHERE f.id = @fileID AND f.document_id = @documentID`,
 		sql.Named("fileID", fileID), sql.Named("documentID", documentID)).
 		Scan(&f.ID, &f.Version, &f.Name, &f.MimeType, &f.Size,
@@ -452,7 +472,7 @@ func (s *server) submitForApproval(w http.ResponseWriter, r *http.Request) {
 	var version, status, developer, access string
 	err = tx.QueryRowContext(r.Context(), `
 		SELECT type_id, version, status, developer, access_level
-		FROM dbo.documents WITH (UPDLOCK, ROWLOCK) WHERE id = @id`,
+		FROM documents WHERE id = @id FOR UPDATE`,
 		sql.Named("id", id)).Scan(&typeID, &version, &status, &developer, &access)
 	if errors.Is(err, sql.ErrNoRows) {
 		writeError(w, http.StatusNotFound, "документ не найден")
@@ -473,7 +493,7 @@ func (s *server) submitForApproval(w http.ResponseWriter, r *http.Request) {
 	}
 	var fileCount, stepCount int
 	if err := tx.QueryRowContext(r.Context(), `
-		SELECT COUNT(*) FROM dbo.document_files WHERE document_id = @id AND version = @version`,
+		SELECT COUNT(*) FROM document_files WHERE document_id = @id AND version = @version`,
 		sql.Named("id", id), sql.Named("version", version)).Scan(&fileCount); err != nil {
 		log.Printf("approval submission file count failed: %v", err)
 		writeError(w, http.StatusInternalServerError, "не удалось проверить файлы документа")
@@ -485,8 +505,8 @@ func (s *server) submitForApproval(w http.ResponseWriter, r *http.Request) {
 	}
 	var routeID int64
 	err = tx.QueryRowContext(r.Context(), `
-		SELECT TOP (1) id FROM dbo.approval_routes
-		WHERE document_type_id = @typeID AND is_active = 1 ORDER BY id DESC`,
+		SELECT id FROM approval_routes
+		WHERE document_type_id = @typeID AND is_active = TRUE ORDER BY id DESC LIMIT 1`,
 		sql.Named("typeID", typeID)).Scan(&routeID)
 	if errors.Is(err, sql.ErrNoRows) {
 		writeError(w, http.StatusConflict, "для вида документа не настроен маршрут согласования")
@@ -498,7 +518,7 @@ func (s *server) submitForApproval(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	err = tx.QueryRowContext(r.Context(), `
-		SELECT COUNT(*) FROM dbo.approval_route_steps WHERE route_id = @routeID`,
+		SELECT COUNT(*) FROM approval_route_steps WHERE route_id = @routeID`,
 		sql.Named("routeID", routeID)).Scan(&stepCount)
 	if err != nil {
 		log.Printf("approval route step count failed: %v", err)
@@ -510,37 +530,60 @@ func (s *server) submitForApproval(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := tx.ExecContext(r.Context(), `
-		INSERT INTO dbo.document_approval_history
+		INSERT INTO document_approval_history
 			(document_id, version, iteration, step_order, approver_login, approver_role,
 			 status, comment, due_at, decided_at)
 		SELECT document_id, version,
-			(SELECT COUNT(*) + 1 FROM dbo.document_approval_history h
+			(SELECT COUNT(*) + 1 FROM document_approval_history h
 				WHERE h.document_id=@id AND h.version=@version),
 			step_order, approver_login, approver_role, status, comment, due_at, decided_at
-		FROM dbo.document_approvals WHERE document_id=@id AND version=@version;
-		DELETE FROM dbo.document_approvals WHERE document_id = @id AND version = @version;
-		INSERT INTO dbo.document_approvals
+		FROM document_approvals WHERE document_id=@id AND version=@version`,
+		sql.Named("id", id), sql.Named("version", version)); err != nil {
+		log.Printf("approval history archival failed: %v", err)
+		writeError(w, http.StatusInternalServerError, "не удалось сохранить историю согласования")
+		return
+	}
+	if _, err := tx.ExecContext(r.Context(), `
+		DELETE FROM document_approvals WHERE document_id = @id AND version = @version`,
+		sql.Named("id", id), sql.Named("version", version)); err != nil {
+		log.Printf("previous approval step deletion failed: %v", err)
+		writeError(w, http.StatusInternalServerError, "не удалось обновить маршрут согласования")
+		return
+	}
+	if _, err := tx.ExecContext(r.Context(), `
+		INSERT INTO document_approvals
 			(document_id, version, step_order, approver_login, approver_role, required, due_at)
 		SELECT @id, @version, step_order, approver_login, approver_role, required,
-			DATEADD(day, 3, CAST(GETDATE() AS date))
-		FROM dbo.approval_route_steps WHERE route_id = @routeID;
-		UPDATE dbo.documents SET status = N'На согласовании' WHERE id = @id;
-		UPDATE dbo.document_versions SET status = N'На согласовании'
-			WHERE document_id = @id AND version = @version`,
+			CURRENT_DATE + 3
+		FROM approval_route_steps WHERE route_id = @routeID`,
 		sql.Named("id", id), sql.Named("version", version), sql.Named("routeID", routeID)); err != nil {
-		log.Printf("approval task creation failed: %v", err)
+		log.Printf("approval steps initialization failed: %v", err)
 		writeError(w, http.StatusInternalServerError, "не удалось создать задания согласования")
 		return
 	}
+	if _, err := tx.ExecContext(r.Context(), `UPDATE documents SET status = 'На согласовании' WHERE id = @id`,
+		sql.Named("id", id)); err != nil {
+		log.Printf("document status update failed: %v", err)
+		writeError(w, http.StatusInternalServerError, "не удалось обновить статус документа")
+		return
+	}
+	if _, err := tx.ExecContext(r.Context(), `
+		UPDATE document_versions SET status = 'На согласовании'
+		WHERE document_id = @id AND version = @version`,
+		sql.Named("id", id), sql.Named("version", version)); err != nil {
+		log.Printf("document version status update failed: %v", err)
+		writeError(w, http.StatusInternalServerError, "не удалось обновить статус версии документа")
+		return
+	}
 	recipientRows, err := tx.QueryContext(r.Context(), `
-		SELECT approver_login FROM dbo.document_approvals
-		WHERE document_id=@id AND version=@version AND status=N'Ожидает'
+		SELECT approver_login FROM document_approvals
+		WHERE document_id=@id AND version=@version AND status='Ожидает'
 			AND approver_login IS NOT NULL
 		UNION
-		SELECT er.employee_login FROM dbo.document_approvals a
-		INNER JOIN dbo.employee_roles er ON er.role_name=a.approver_role
-		INNER JOIN dbo.employees e ON e.login=er.employee_login AND e.is_active=1
-		WHERE a.document_id=@id AND a.version=@version AND a.status=N'Ожидает'
+		SELECT er.employee_login FROM document_approvals a
+		INNER JOIN employee_roles er ON er.role_name=a.approver_role
+		INNER JOIN employees e ON e.login=er.employee_login AND e.is_active=TRUE
+		WHERE a.document_id=@id AND a.version=@version AND a.status='Ожидает'
 			AND a.approver_role IS NOT NULL`,
 		sql.Named("id", id), sql.Named("version", version))
 	if err != nil {
@@ -640,9 +683,10 @@ func (s *server) recordApprovalDecision(w http.ResponseWriter, r *http.Request) 
 	roles, _ := r.Context().Value(rolesKey{}).([]string)
 	rows, err := tx.QueryContext(r.Context(), `
 		SELECT id, version, step_order, approver_login, approver_role, required
-		FROM dbo.document_approvals WITH (UPDLOCK, ROWLOCK)
-		WHERE document_id = @id AND status = N'Ожидает'
-			AND (approver_login = @actor OR approver_role IN (SELECT value FROM STRING_SPLIT(@roles, N',')))`,
+		FROM document_approvals
+		WHERE document_id = @id AND status = 'Ожидает'
+			AND (approver_login = @actor OR approver_role = ANY(string_to_array(@roles, ',')))
+		FOR UPDATE`,
 		sql.Named("id", id), sql.Named("actor", actor), sql.Named("roles", strings.Join(roles, ",")))
 	if err != nil {
 		log.Printf("approval decision inbox query failed: %v", err)
@@ -702,9 +746,9 @@ func (s *server) recordApprovalDecision(w http.ResponseWriter, r *http.Request) 
 			continue
 		}
 		if _, err := tx.ExecContext(r.Context(), `
-			UPDATE dbo.document_approvals SET status = @status, comment = @comment,
-				decided_at = SYSUTCDATETIME()
-			WHERE id = @id AND status = N'Ожидает'`,
+			UPDATE document_approvals SET status = @status, comment = @comment,
+				decided_at = CURRENT_TIMESTAMP
+			WHERE id = @id AND status = 'Ожидает'`,
 			sql.Named("status", state), sql.Named("comment", input.Comment), sql.Named("id", p.id)); err != nil {
 			log.Printf("approval decision update failed: %v", err)
 			writeError(w, http.StatusInternalServerError, "не удалось сохранить решение согласующего")
@@ -727,11 +771,11 @@ func (s *server) recordApprovalDecision(w http.ResponseWriter, r *http.Request) 
 		var pendingRequired, remainingSteps int
 		err = tx.QueryRowContext(r.Context(), `
 			SELECT
-				(SELECT COUNT(*) FROM dbo.document_approvals
+				(SELECT COUNT(*) FROM document_approvals
 				 WHERE document_id = @id AND version = @version AND step_order = @step
-					AND required = 1 AND status <> N'Согласовано'),
-				(SELECT COUNT(*) FROM dbo.document_approvals
-				 WHERE document_id = @id AND version = @version AND step_order > @step AND required = 1)`,
+					AND required = TRUE AND status <> 'Согласовано'),
+				(SELECT COUNT(*) FROM document_approvals
+				 WHERE document_id = @id AND version = @version AND step_order > @step AND required = TRUE)`,
 			sql.Named("id", id), sql.Named("version", version), sql.Named("step", minStep)).
 			Scan(&pendingRequired, &remainingSteps)
 		if err != nil {
@@ -744,11 +788,17 @@ func (s *server) recordApprovalDecision(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	if _, err := tx.ExecContext(r.Context(), `
-		UPDATE dbo.documents SET status = @status WHERE id = @id;
-		UPDATE dbo.document_versions SET status = @status
-			WHERE document_id = @id AND version = @version`,
-		sql.Named("status", nextStatus), sql.Named("id", id), sql.Named("version", version)); err != nil {
+		UPDATE documents SET status = @status WHERE id = @id`,
+		sql.Named("status", nextStatus), sql.Named("id", id)); err != nil {
 		log.Printf("document status update after decision failed: %v", err)
+		writeError(w, http.StatusInternalServerError, "не удалось обновить статус документа")
+		return
+	}
+	if _, err := tx.ExecContext(r.Context(), `
+		UPDATE document_versions SET status = @status
+		WHERE document_id = @id AND version = @version`,
+		sql.Named("status", nextStatus), sql.Named("id", id), sql.Named("version", version)); err != nil {
+		log.Printf("document version status update after decision failed: %v", err)
 		writeError(w, http.StatusInternalServerError, "не удалось обновить статус документа")
 		return
 	}
@@ -813,7 +863,7 @@ func (s *server) registerApproval(w http.ResponseWriter, r *http.Request) {
 	defer tx.Rollback()
 	var version, developer, currentStatus string
 	err = tx.QueryRowContext(r.Context(), `
-		SELECT version, developer, status FROM dbo.documents WITH (UPDLOCK, ROWLOCK) WHERE id = @id`,
+		SELECT version, developer, status FROM documents WHERE id = @id FOR UPDATE`,
 		sql.Named("id", id)).Scan(&version, &developer, &currentStatus)
 	if errors.Is(err, sql.ErrNoRows) {
 		writeError(w, http.StatusNotFound, "документ не найден")
@@ -829,24 +879,32 @@ func (s *server) registerApproval(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	nextStatus := "Утверждён"
-	if !effectiveDate.After(time.Now()) {
+	if isDateEffective(effectiveDate, time.Now()) {
 		nextStatus = "Действует"
 	}
 	if _, err := tx.ExecContext(r.Context(), `
-		UPDATE dbo.documents SET status = @status, approval_number = @number,
+		UPDATE documents SET status = @status, approval_number = @number,
 			approval_date = @approvalDate, approved_at = @approvalDate,
 			effective_at = @effectiveDate, review_interval_months = @interval,
-			review_at = DATEADD(month, @interval, @effectiveDate)
-		WHERE id = @id;
-		UPDATE dbo.document_versions SET status = @status, approval_number = @number,
+			review_at = (@effectiveDate::date + make_interval(months => @interval))::date
+		WHERE id = @id`,
+		sql.Named("status", nextStatus), sql.Named("number", input.Number),
+		sql.Named("approvalDate", approvalDate), sql.Named("effectiveDate", effectiveDate),
+		sql.Named("interval", input.ReviewIntervalMonths), sql.Named("id", id)); err != nil {
+		log.Printf("document approval registration failed: %v", err)
+		writeError(w, http.StatusInternalServerError, "не удалось сохранить реквизиты утверждения")
+		return
+	}
+	if _, err := tx.ExecContext(r.Context(), `
+		UPDATE document_versions SET status = @status, approval_number = @number,
 			approval_date = @approvalDate, effective_at = @effectiveDate,
-			review_at = DATEADD(month, @interval, @effectiveDate)
+			review_at = (@effectiveDate::date + make_interval(months => @interval))::date
 		WHERE document_id = @id AND version = @version`,
 		sql.Named("status", nextStatus), sql.Named("number", input.Number),
 		sql.Named("approvalDate", approvalDate), sql.Named("effectiveDate", effectiveDate),
 		sql.Named("interval", input.ReviewIntervalMonths), sql.Named("id", id),
 		sql.Named("version", version)); err != nil {
-		log.Printf("document approval registration failed: %v", err)
+		log.Printf("document version approval registration failed: %v", err)
 		writeError(w, http.StatusInternalServerError, "не удалось сохранить реквизиты утверждения")
 		return
 	}
@@ -877,61 +935,74 @@ func (s *server) registerApproval(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": nextStatus})
 }
 
-func activateVersion(ctx context.Context, tx *sql.Tx, documentID int64, version string, effectiveDate time.Time) error {
+func activateVersion(ctx context.Context, tx *postgresTx, documentID int64, version string, effectiveDate time.Time) error {
 	if _, err := tx.ExecContext(ctx, `
-		UPDATE dbo.document_versions SET status = N'Утратил силу'
-		WHERE document_id = @id AND version <> @version AND status = N'Действует';
-		UPDATE dbo.documents SET status = N'Утратил силу', replaced_by_id = @id
-		WHERE id IN (SELECT target_document_id FROM dbo.document_relations
-			WHERE source_document_id = @id AND relation_type IN (N'Отменяет', N'Заменяет'));
-		UPDATE dbo.document_versions SET status = N'Утратил силу'
-		WHERE document_id IN (SELECT target_document_id FROM dbo.document_relations
-			WHERE source_document_id = @id AND relation_type IN (N'Отменяет', N'Заменяет'))
-			AND status = N'Действует'`,
+		UPDATE document_versions SET status = 'Утратил силу'
+		WHERE document_id = @id AND version <> @version AND status = 'Действует'`,
 		sql.Named("id", documentID), sql.Named("version", version)); err != nil {
 		return fmt.Errorf("archive replaced versions: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO dbo.acknowledgements (document_id, employee, version, due_at)
-		SELECT @documentID, e.login, @version, DATEADD(day, 10, @effectiveDate)
-		FROM dbo.employees e
-		WHERE e.is_active = 1 AND (
-			EXISTS (SELECT 1 FROM dbo.document_targets t
-				WHERE t.document_id = @documentID AND t.all_employees = 1)
-			OR EXISTS (SELECT 1 FROM dbo.document_targets t
+		UPDATE documents SET status = 'Утратил силу', replaced_by_id = @id
+		WHERE id IN (SELECT target_document_id FROM document_relations
+			WHERE source_document_id = @id AND relation_type IN ('Отменяет', 'Заменяет'))`,
+		sql.Named("id", documentID)); err != nil {
+		return fmt.Errorf("archive replaced documents: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE document_versions SET status = 'Утратил силу'
+		WHERE document_id IN (SELECT target_document_id FROM document_relations
+			WHERE source_document_id = @id AND relation_type IN ('Отменяет', 'Заменяет'))
+			AND status = 'Действует'`,
+		sql.Named("id", documentID)); err != nil {
+		return fmt.Errorf("archive replaced versions: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO acknowledgements (document_id, employee, version, due_at)
+		SELECT @documentID, e.login, @version::varchar(20), @effectiveDate::date + 10
+		FROM employees e
+		WHERE e.is_active = TRUE AND (
+			EXISTS (SELECT 1 FROM document_targets t
+				WHERE t.document_id = @documentID AND t.all_employees = TRUE)
+			OR EXISTS (SELECT 1 FROM document_targets t
 				WHERE t.document_id = @documentID AND t.employee = e.login)
-			OR EXISTS (SELECT 1 FROM dbo.document_targets t
+			OR EXISTS (SELECT 1 FROM document_targets t
 				WHERE t.document_id = @documentID AND t.department_id = e.department_id)
-			OR EXISTS (SELECT 1 FROM dbo.document_targets t
+			OR EXISTS (SELECT 1 FROM document_targets t
 				WHERE t.document_id = @documentID AND t.job_title = e.job_title)
-			OR EXISTS (SELECT 1 FROM dbo.required_documents rd
+			OR EXISTS (SELECT 1 FROM required_documents rd
 				WHERE rd.document_id = @documentID
 				AND (rd.department_id IS NULL OR rd.department_id = e.department_id)
 				AND (rd.job_title IS NULL OR rd.job_title = e.job_title)))
-			AND NOT EXISTS (SELECT 1 FROM dbo.acknowledgements a
-				WHERE a.document_id = @documentID AND a.employee = e.login AND a.version = @version)`,
+			AND NOT EXISTS (SELECT 1 FROM acknowledgements a
+				WHERE a.document_id = @documentID AND a.employee = e.login
+					AND a.version = @version::varchar(20))`,
 		sql.Named("documentID", documentID), sql.Named("version", version),
 		sql.Named("effectiveDate", effectiveDate)); err != nil {
 		return fmt.Errorf("assign acknowledgements: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO dbo.notifications (recipient, subject, body, object_type, object_id, dedupe_key)
-		SELECT a.employee, N'Требуется ознакомление',
-			N'Ознакомьтесь с новой действующей редакцией документа.', N'document', @id,
-			CONCAT(N'ack:', @id, N':', a.employee, N':', @version)
-		FROM dbo.acknowledgements a
+		INSERT INTO notifications (recipient, subject, body, object_type, object_id, dedupe_key)
+		SELECT a.employee, 'Требуется ознакомление',
+			'Ознакомьтесь с новой действующей редакцией документа.', 'document', @id,
+			CONCAT('ack:', @id::bigint::text, ':', a.employee, ':', @version::varchar(20)::text)
+		FROM acknowledgements a
 		WHERE a.document_id = @id AND a.version = @version AND a.acknowledged_at IS NULL
-			AND NOT EXISTS (SELECT 1 FROM dbo.notifications n
-				WHERE n.dedupe_key = CONCAT(N'ack:', @id, N':', a.employee, N':', @version));
-		INSERT INTO dbo.email_outbox (recipient, subject, body, dedupe_key)
-		SELECT e.email, N'ДС - ВНБ: требуется ознакомление',
-			N'Войдите в систему, чтобы ознакомиться с новой редакцией нормативного документа.',
-			CONCAT(N'ack:', @id, N':', a.employee, N':', @version)
-		FROM dbo.acknowledgements a
-		INNER JOIN dbo.employees e ON e.login = a.employee
-		WHERE a.document_id = @id AND a.version = @version AND a.acknowledged_at IS NULL AND e.email <> N''
-			AND NOT EXISTS (SELECT 1 FROM dbo.email_outbox o
-				WHERE o.dedupe_key = CONCAT(N'ack:', @id, N':', a.employee, N':', @version))`,
+			AND NOT EXISTS (SELECT 1 FROM notifications n
+				WHERE n.dedupe_key = CONCAT('ack:', @id::bigint::text, ':', a.employee, ':', @version::varchar(20)::text))`,
+		sql.Named("id", documentID), sql.Named("version", version)); err != nil {
+		return fmt.Errorf("create acknowledgement notifications: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO email_outbox (recipient, subject, body, dedupe_key)
+		SELECT e.email, 'ДС - ВНБ: требуется ознакомление',
+			'Войдите в систему, чтобы ознакомиться с новой редакцией нормативного документа.',
+			CONCAT('ack:', @id::bigint::text, ':', a.employee, ':', @version::varchar(20)::text)
+		FROM acknowledgements a
+		INNER JOIN employees e ON e.login = a.employee
+		WHERE a.document_id = @id AND a.version = @version AND a.acknowledged_at IS NULL AND e.email <> ''
+			AND NOT EXISTS (SELECT 1 FROM email_outbox o
+				WHERE o.dedupe_key = CONCAT('ack:', @id::bigint::text, ':', a.employee, ':', @version::varchar(20)::text))`,
 		sql.Named("id", documentID), sql.Named("version", version)); err != nil {
 		return fmt.Errorf("notify employees: %w", err)
 	}
@@ -964,7 +1035,7 @@ func (s *server) createVersion(w http.ResponseWriter, r *http.Request) {
 	defer tx.Rollback()
 	var oldVersion, status, developer string
 	err = tx.QueryRowContext(r.Context(), `
-		SELECT version, status, developer FROM dbo.documents WITH (UPDLOCK, ROWLOCK) WHERE id = @id`,
+		SELECT version, status, developer FROM documents WHERE id = @id FOR UPDATE`,
 		sql.Named("id", id)).Scan(&oldVersion, &status, &developer)
 	if errors.Is(err, sql.ErrNoRows) {
 		writeError(w, http.StatusNotFound, "документ не найден")
@@ -996,12 +1067,18 @@ func (s *server) createVersion(w http.ResponseWriter, r *http.Request) {
 	}
 	next := fmt.Sprintf("%d.%d", major, minor)
 	if _, err := tx.ExecContext(r.Context(), `
-		INSERT INTO dbo.document_versions (document_id, version, status, changed_by)
-		VALUES (@id, @version, N'Черновик', @actor);
-		UPDATE dbo.documents SET version = @version, status = N'Черновик'
-		WHERE id = @id`,
+		INSERT INTO document_versions (document_id, version, status, changed_by)
+		VALUES (@id, @version, 'Черновик', @actor)`,
 		sql.Named("id", id), sql.Named("version", next), sql.Named("actor", identity(r.Context()))); err != nil {
 		log.Printf("new document version insert failed: %v", err)
+		writeError(w, http.StatusInternalServerError, "не удалось сохранить новую версию")
+		return
+	}
+	if _, err := tx.ExecContext(r.Context(), `
+		UPDATE documents SET version = @version, status = 'Черновик'
+		WHERE id = @id`,
+		sql.Named("id", id), sql.Named("version", next)); err != nil {
+		log.Printf("document current version update failed: %v", err)
 		writeError(w, http.StatusInternalServerError, "не удалось сохранить новую версию")
 		return
 	}
@@ -1052,12 +1129,12 @@ func (s *server) approvalInbox(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.db.QueryContext(r.Context(), `
 		SELECT a.id, a.document_id, d.reg_number, d.title, a.step_order,
 			a.approver_role, a.due_at, a.status, a.comment
-		FROM dbo.document_approvals a
-		INNER JOIN dbo.documents d ON d.id = a.document_id
-		WHERE a.status = N'Ожидает'
-			AND (a.approver_login = @actor OR a.approver_role IN (SELECT value FROM STRING_SPLIT(@roles, N',')))
-			AND a.step_order = (SELECT MIN(a2.step_order) FROM dbo.document_approvals a2
-				WHERE a2.document_id = a.document_id AND a2.version = a.version AND a2.status = N'Ожидает')
+		FROM document_approvals a
+		INNER JOIN documents d ON d.id = a.document_id
+		WHERE a.status = 'Ожидает'
+			AND (a.approver_login = @actor OR a.approver_role = ANY(string_to_array(@roles, ',')))
+			AND a.step_order = (SELECT MIN(a2.step_order) FROM document_approvals a2
+				WHERE a2.document_id = a.document_id AND a2.version = a.version AND a2.status = 'Ожидает')
 		ORDER BY a.due_at, d.reg_number`,
 		sql.Named("actor", actor), sql.Named("roles", strings.Join(roles, ",")))
 	if err != nil {
@@ -1080,12 +1157,14 @@ func (s *server) approvalInbox(w http.ResponseWriter, r *http.Request) {
 	items := make([]item, 0)
 	for rows.Next() {
 		var i item
+		var role sql.NullString
 		if err := rows.Scan(&i.ID, &i.DocumentID, &i.Number, &i.Title, &i.Step,
-			&i.Role, &i.DueAt, &i.Status, &i.Comment); err != nil {
+			&role, &i.DueAt, &i.Status, &i.Comment); err != nil {
 			log.Printf("approval inbox scan failed: %v", err)
 			writeError(w, http.StatusInternalServerError, "ошибка чтения заданий согласования")
 			return
 		}
+		i.Role = role.String
 		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
@@ -1101,10 +1180,10 @@ func (s *server) acknowledgementInbox(w http.ResponseWriter, r *http.Request) {
 	restricted := hasRole(r.Context(), "vnb:restricted", "vnb:administrator", "vnb:auditor")
 	rows, err := s.db.QueryContext(r.Context(), `
 		SELECT a.document_id, d.reg_number, d.title, a.version, a.due_at, a.acknowledged_at
-		FROM dbo.acknowledgements a
-		INNER JOIN dbo.documents d ON d.id=a.document_id AND d.version=a.version
-		WHERE a.employee=@actor AND d.status=N'Действует'
-			AND (@restricted=1 OR d.access_level=N'Общего доступа')
+		FROM acknowledgements a
+		INNER JOIN documents d ON d.id=a.document_id AND d.version=a.version
+		WHERE a.employee=@actor AND d.status='Действует'
+			AND (@restricted=TRUE OR d.access_level='Общего доступа')
 		ORDER BY CASE WHEN a.acknowledged_at IS NULL THEN 0 ELSE 1 END, a.due_at`,
 		sql.Named("actor", actor), sql.Named("restricted", restricted))
 	if err != nil {
@@ -1140,131 +1219,10 @@ func (s *server) acknowledgementInbox(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, items)
 }
 
-func (s *server) ensureDocumentComments(ctx context.Context) error {
-	_, err := s.db.ExecContext(ctx, `
-		IF OBJECT_ID(N'dbo.document_comments', N'U') IS NULL
-		BEGIN
-			CREATE TABLE dbo.document_comments (
-				id BIGINT IDENTITY(1,1) NOT NULL CONSTRAINT PK_document_comments PRIMARY KEY,
-				document_id BIGINT NOT NULL,
-				author_login NVARCHAR(200) NOT NULL,
-				comment_text NVARCHAR(2000) NOT NULL,
-				created_at DATETIME2(0) NOT NULL CONSTRAINT DF_document_comments_created_at DEFAULT (SYSUTCDATETIME()),
-				CONSTRAINT FK_document_comments_document FOREIGN KEY (document_id) REFERENCES dbo.documents(id) ON DELETE CASCADE
-			);
-			CREATE INDEX IX_document_comments_document ON dbo.document_comments(document_id, created_at DESC);
-		END`)
-	return err
-}
-
-func (s *server) listDocumentComments(w http.ResponseWriter, r *http.Request) {
-	id, ok := pathID(w, r, "id")
-	if !ok {
-		return
-	}
-	rows, err := s.db.QueryContext(r.Context(), `
-		SELECT c.id, c.author_login, c.comment_text, c.created_at
-		FROM dbo.document_comments c
-		WHERE c.document_id=@id
-		  AND (c.author_login=@actor OR EXISTS (
-			SELECT 1 FROM dbo.employee_roles er
-			WHERE er.employee_login=@actor AND er.role_name=N'vnb:administrator'
-		  ))
-		ORDER BY c.created_at DESC, c.id DESC`,
-		sql.Named("id", id), sql.Named("actor", identity(r.Context())))
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "не удалось загрузить комментарии")
-		return
-	}
-	defer rows.Close()
-	type comment struct {
-		ID        int64     `json:"id"`
-		Author    string    `json:"author"`
-		Text      string    `json:"text"`
-		CreatedAt time.Time `json:"createdAt"`
-	}
-	items := make([]comment, 0)
-	for rows.Next() {
-		var item comment
-		if err := rows.Scan(&item.ID, &item.Author, &item.Text, &item.CreatedAt); err != nil {
-			writeError(w, http.StatusInternalServerError, "ошибка чтения комментария")
-			return
-		}
-		items = append(items, item)
-	}
-	if err := rows.Err(); err != nil {
-		writeError(w, http.StatusInternalServerError, "ошибка чтения комментариев")
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"comments": items})
-}
-
-func (s *server) createDocumentComment(w http.ResponseWriter, r *http.Request) {
-	id, ok := pathID(w, r, "id")
-	if !ok {
-		return
-	}
-	r.Body = http.MaxBytesReader(w, r.Body, 8192)
-	var input struct {
-		Text string `json:"text"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
-		writeError(w, http.StatusBadRequest, "некорректный комментарий")
-		return
-	}
-	input.Text = strings.TrimSpace(input.Text)
-	if input.Text == "" {
-		writeError(w, http.StatusBadRequest, "введите текст комментария")
-		return
-	}
-	if len([]rune(input.Text)) > 2000 {
-		writeError(w, http.StatusBadRequest, "комментарий не должен превышать 2000 символов")
-		return
-	}
-	tx, err := s.db.BeginTx(r.Context(), nil)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "не удалось сохранить комментарий")
-		return
-	}
-	defer tx.Rollback()
-	var exists int
-	if err := tx.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM dbo.documents WHERE id=@id`,
-		sql.Named("id", id)).Scan(&exists); err != nil || exists != 1 {
-		writeError(w, http.StatusNotFound, "документ не найден")
-		return
-	}
-	actor := identity(r.Context())
-	var commentID int64
-	if err := tx.QueryRowContext(r.Context(), `
-		INSERT INTO dbo.document_comments (document_id, author_login, comment_text)
-		OUTPUT INSERTED.id VALUES (@id, @actor, @text)`,
-		sql.Named("id", id), sql.Named("actor", actor), sql.Named("text", input.Text)).Scan(&commentID); err != nil {
-		writeError(w, http.StatusInternalServerError, "не удалось сохранить комментарий")
-		return
-	}
-	if err := insertAudit(r.Context(), tx, actor, "Отправлен комментарий к документу",
-		"document", id, clientIP(r)); err != nil {
-		writeError(w, http.StatusInternalServerError, "не удалось записать действие в журнал аудита")
-		return
-	}
-	title := "Комментарий к документу"
-	body := fmt.Sprintf("Пользователь %s оставил комментарий: %s", actor, input.Text)
-	if err := enqueueRoleNotification(r.Context(), tx, "vnb:administrator", title, body,
-		"document", id, fmt.Sprintf("document-comment:%d:%d", id, commentID)); err != nil {
-		writeError(w, http.StatusInternalServerError, "не удалось отправить уведомление администратору")
-		return
-	}
-	if err := tx.Commit(); err != nil {
-		writeError(w, http.StatusInternalServerError, "не удалось отправить комментарий")
-		return
-	}
-	writeJSON(w, http.StatusCreated, map[string]int64{"id": commentID})
-}
-
 func (s *server) notificationsInbox(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.db.QueryContext(r.Context(), `
-		SELECT TOP (100) id, subject, body, object_type, object_id, is_mandatory, read_at, created_at
-		FROM dbo.notifications WHERE recipient = @actor ORDER BY created_at DESC`,
+		SELECT id, subject, body, object_type, object_id, is_mandatory, read_at, created_at
+		FROM notifications WHERE recipient = @actor ORDER BY created_at DESC LIMIT 100`,
 		sql.Named("actor", identity(r.Context())))
 	if err != nil {
 		log.Printf("notifications query failed: %v", err)
@@ -1307,7 +1265,7 @@ func (s *server) markNotificationRead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := s.db.ExecContext(r.Context(), `
-		UPDATE dbo.notifications SET read_at = SYSUTCDATETIME()
+		UPDATE notifications SET read_at = CURRENT_TIMESTAMP
 		WHERE id = @id AND recipient = @actor`,
 		sql.Named("id", id), sql.Named("actor", identity(r.Context())))
 	if err != nil {
@@ -1328,12 +1286,18 @@ func (s *server) markNotificationRead(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func isDateEffective(effectiveDate, now time.Time) bool {
+	effectiveDay := time.Date(effectiveDate.Year(), effectiveDate.Month(), effectiveDate.Day(), 0, 0, 0, 0, time.UTC)
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	return !effectiveDay.After(today)
+}
+
 func (s *server) listRegulatoryActs(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.db.QueryContext(r.Context(), `
-		SELECT a.id, a.title, a.act_number, COALESCE(a.current_version, N''),
+		SELECT a.id, a.title, a.act_number, COALESCE(a.current_version, ''),
 			a.status, a.official_url, COUNT(dr.document_id) AS linked_documents
-		FROM dbo.regulatory_acts a
-		LEFT JOIN dbo.document_regulations dr ON dr.regulatory_act_id = a.id
+		FROM regulatory_acts a
+		LEFT JOIN document_regulations dr ON dr.regulatory_act_id = a.id
 		GROUP BY a.id, a.title, a.act_number, a.current_version, a.status, a.official_url
 		ORDER BY a.title`)
 	if err != nil {
@@ -1423,8 +1387,9 @@ func (s *server) createRegulatoryAct(w http.ResponseWriter, r *http.Request) {
 	defer tx.Rollback()
 	var id int64
 	err = tx.QueryRowContext(r.Context(), `
-		INSERT INTO dbo.regulatory_acts (title, act_number, act_date, current_version, official_url, created_by)
-		OUTPUT INSERTED.id VALUES (@title, @number, @date, @version, @url, @actor)`,
+		INSERT INTO regulatory_acts (title, act_number, act_date, current_version, official_url, created_by)
+		VALUES (@title, @number, @date, @version, @url, @actor)
+		RETURNING id`,
 		sql.Named("title", input.Title), sql.Named("number", input.Number), sql.Named("date", actDate),
 		sql.Named("version", input.Version), sql.Named("url", input.OfficialURL),
 		sql.Named("actor", identity(r.Context()))).Scan(&id)
@@ -1482,8 +1447,8 @@ func (s *server) updateRegulatoryActStatus(w http.ResponseWriter, r *http.Reques
 	}
 	defer tx.Rollback()
 	result, err := tx.ExecContext(r.Context(), `
-		UPDATE dbo.regulatory_acts SET status=@status, current_version=@version,
-			changed_at=SYSUTCDATETIME() WHERE id=@id`,
+		UPDATE regulatory_acts SET status=@status, current_version=@version,
+			changed_at=CURRENT_TIMESTAMP WHERE id=@id`,
 		sql.Named("status", input.Status), sql.Named("version", input.Version), sql.Named("id", id))
 	if err != nil {
 		log.Printf("regulatory act status update failed: %v", err)
@@ -1502,7 +1467,7 @@ func (s *server) updateRegulatoryActStatus(w http.ResponseWriter, r *http.Reques
 	}
 	rows, err := tx.QueryContext(r.Context(), `
 		SELECT DISTINCT d.id, d.developer, d.reg_number, d.title
-		FROM dbo.document_regulations dr JOIN dbo.documents d ON d.id=dr.document_id
+		FROM document_regulations dr JOIN documents d ON d.id=dr.document_id
 		WHERE dr.regulatory_act_id=@id`, sql.Named("id", id))
 	if err != nil {
 		log.Printf("regulatory act owner query failed: %v", err)
@@ -1588,7 +1553,7 @@ func (s *server) createDocumentRelation(w http.ResponseWriter, r *http.Request) 
 	}
 	defer tx.Rollback()
 	_, err = tx.ExecContext(r.Context(), `
-		INSERT INTO dbo.document_relations (source_document_id, target_document_id, relation_type, created_by)
+		INSERT INTO document_relations (source_document_id, target_document_id, relation_type, created_by)
 		VALUES (@source, @target, @type, @actor)`,
 		sql.Named("source", id), sql.Named("target", input.TargetID),
 		sql.Named("type", input.RelationType), sql.Named("actor", identity(r.Context())))
@@ -1606,7 +1571,7 @@ func (s *server) createDocumentRelation(w http.ResponseWriter, r *http.Request) 
 	if input.RelationType == "Отменяет" || input.RelationType == "Заменяет" {
 		var owner string
 		err = tx.QueryRowContext(r.Context(), `
-			SELECT developer FROM dbo.documents WHERE id = @target`, sql.Named("target", input.TargetID)).Scan(&owner)
+			SELECT developer FROM documents WHERE id = @target`, sql.Named("target", input.TargetID)).Scan(&owner)
 		if err == nil {
 			if err := enqueueNotification(r.Context(), tx, owner, "Проверьте связанные документы",
 				"Документ отменён или заменён; проверьте документы, которые на него ссылаются.",
@@ -1648,7 +1613,7 @@ func (s *server) linkRegulatoryAct(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := s.db.ExecContext(r.Context(), `
-		INSERT INTO dbo.document_regulations (document_id, regulatory_act_id, clause_reference)
+		INSERT INTO document_regulations (document_id, regulatory_act_id, clause_reference)
 		VALUES (@documentID, @actID, @clause)`,
 		sql.Named("documentID", id), sql.Named("actID", input.ActID), sql.Named("clause", input.Clause)); err != nil {
 		log.Printf("document regulation link insert failed: %v", err)
@@ -1667,11 +1632,11 @@ func (s *server) linkRegulatoryAct(w http.ResponseWriter, r *http.Request) {
 func (s *server) relationsForDocument(ctx context.Context, id int64) ([]relation, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT dr.id, d.id, d.reg_number, d.title, dr.relation_type
-		FROM dbo.document_relations dr INNER JOIN dbo.documents d ON d.id = dr.target_document_id
+		FROM document_relations dr INNER JOIN documents d ON d.id = dr.target_document_id
 		WHERE dr.source_document_id = @id
 		UNION ALL
 		SELECT dr.id, d.id, d.reg_number, d.title, dr.relation_type
-		FROM dbo.document_relations dr INNER JOIN dbo.documents d ON d.id = dr.source_document_id
+		FROM document_relations dr INNER JOIN documents d ON d.id = dr.source_document_id
 		WHERE dr.target_document_id = @id`, sql.Named("id", id))
 	if err != nil {
 		return nil, err
@@ -1692,7 +1657,7 @@ func (s *server) regulationsForDocument(ctx context.Context, id int64) ([]regula
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT dr.id, a.id, a.title, a.act_number, a.current_version,
 			a.status, dr.clause_reference, a.official_url
-		FROM dbo.document_regulations dr INNER JOIN dbo.regulatory_acts a ON a.id = dr.regulatory_act_id
+		FROM document_regulations dr INNER JOIN regulatory_acts a ON a.id = dr.regulatory_act_id
 		WHERE dr.document_id = @id ORDER BY a.title`, sql.Named("id", id))
 	if err != nil {
 		return nil, err
@@ -1740,7 +1705,7 @@ func (s *server) addTargetAssignments(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback()
 	_, err = tx.ExecContext(r.Context(), `
-		DELETE FROM dbo.document_targets WHERE document_id = @id`,
+		DELETE FROM document_targets WHERE document_id = @id`,
 		sql.Named("id", id))
 	if err != nil {
 		log.Printf("document target reset failed: %v", err)
@@ -1749,7 +1714,7 @@ func (s *server) addTargetAssignments(w http.ResponseWriter, r *http.Request) {
 	}
 	if input.AllEmployees {
 		if _, err := tx.ExecContext(r.Context(), `
-			INSERT INTO dbo.document_targets (document_id, all_employees) VALUES (@id, 1)`,
+			INSERT INTO document_targets (document_id, all_employees) VALUES (@id, TRUE)`,
 			sql.Named("id", id)); err != nil {
 			log.Printf("all-employee target insert failed: %v", err)
 			writeError(w, http.StatusInternalServerError, "не удалось назначить круг ознакомления")
@@ -1765,7 +1730,7 @@ func (s *server) addTargetAssignments(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if _, err := tx.ExecContext(r.Context(), `
-			INSERT INTO dbo.document_targets (document_id, employee, department_id, job_title)
+			INSERT INTO document_targets (document_id, employee, department_id, job_title)
 			VALUES (@id, @employee, @department, @jobTitle)`,
 			sql.Named("id", id), sql.Named("employee", nullableString(employee)),
 			sql.Named("department", nullableID(target.DepartmentID)), sql.Named("jobTitle", nullableString(jobTitle))); err != nil {
@@ -1815,15 +1780,9 @@ func (s *server) saveApprovalRoute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sort.Slice(input.Steps, func(i, j int) bool { return input.Steps[i].Order < input.Steps[j].Order })
-	for _, step := range input.Steps {
-		step.Login = strings.TrimSpace(step.Login)
-		step.Role = strings.TrimSpace(step.Role)
-		if step.Order < 1 || (step.Login == "") == (step.Role == "") ||
-			(step.Login != "" && len([]rune(step.Login)) > 200) ||
-			(step.Role != "" && (!strings.HasPrefix(step.Role, "vnb:") || len(step.Role) > 100)) {
-			writeError(w, http.StatusBadRequest, "каждый шаг должен содержать порядковый номер и учётную запись или роль vnb:*")
-			return
-		}
+	if err := normalizeApprovalSteps(input.Steps); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
 	}
 	tx, err := s.db.BeginTx(r.Context(), nil)
 	if err != nil {
@@ -1832,28 +1791,26 @@ func (s *server) saveApprovalRoute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
-	_, err = tx.ExecContext(r.Context(), `
-		UPDATE dbo.approval_routes SET is_active = 0
-		WHERE document_type_id = @typeID AND is_active = 1;
-		INSERT INTO dbo.approval_routes (document_type_id, name) VALUES (@typeID, @name)`,
-		sql.Named("typeID", input.TypeID), sql.Named("name", input.Name))
-	if err != nil {
-		log.Printf("approval route insert failed: %v", err)
-		writeError(w, http.StatusBadRequest, "не удалось создать маршрут; проверьте вид документа")
+	if _, err := tx.ExecContext(r.Context(), `
+		UPDATE approval_routes SET is_active = FALSE
+		WHERE document_type_id = @typeID AND is_active = TRUE`,
+		sql.Named("typeID", input.TypeID)); err != nil {
+		log.Printf("approval route deactivation failed: %v", err)
+		writeError(w, http.StatusInternalServerError, "не удалось обновить маршрут")
 		return
 	}
 	var routeID int64
 	if err := tx.QueryRowContext(r.Context(), `
-		SELECT TOP (1) id FROM dbo.approval_routes
-		WHERE document_type_id = @typeID AND name = @name ORDER BY id DESC`,
+		INSERT INTO approval_routes (document_type_id, name) VALUES (@typeID, @name)
+		RETURNING id`,
 		sql.Named("typeID", input.TypeID), sql.Named("name", input.Name)).Scan(&routeID); err != nil {
-		log.Printf("approval route id query failed: %v", err)
-		writeError(w, http.StatusInternalServerError, "не удалось получить новый маршрут")
+		log.Printf("approval route insert failed: %v", err)
+		writeError(w, http.StatusBadRequest, "не удалось создать маршрут; проверьте вид документа")
 		return
 	}
 	for _, step := range input.Steps {
 		if _, err := tx.ExecContext(r.Context(), `
-			INSERT INTO dbo.approval_route_steps (route_id, step_order, approver_login, approver_role, required)
+			INSERT INTO approval_route_steps (route_id, step_order, approver_login, approver_role, required)
 			VALUES (@route, @step, @login, @role, @required)`,
 			sql.Named("route", routeID), sql.Named("step", step.Order),
 			sql.Named("login", nullableString(step.Login)), sql.Named("role", nullableString(step.Role)),
@@ -1884,10 +1841,10 @@ func (s *server) listApprovalRoutes(w http.ResponseWriter, r *http.Request) {
 	}
 	rows, err := s.db.QueryContext(r.Context(), `
 		SELECT r.id, t.name, r.name, s.step_order, s.approver_login, s.approver_role, s.required
-		FROM dbo.approval_routes r
-		INNER JOIN dbo.document_types t ON t.id = r.document_type_id
-		LEFT JOIN dbo.approval_route_steps s ON s.route_id = r.id
-		WHERE r.is_active = 1 ORDER BY t.sort_order, r.id, s.step_order`)
+		FROM approval_routes r
+		INNER JOIN document_types t ON t.id = r.document_type_id
+		LEFT JOIN approval_route_steps s ON s.route_id = r.id
+		WHERE r.is_active = TRUE ORDER BY t.sort_order, r.id, s.step_order`)
 	if err != nil {
 		log.Printf("approval route list query failed: %v", err)
 		writeError(w, http.StatusInternalServerError, "не удалось загрузить маршруты")
@@ -1939,7 +1896,7 @@ func (s *server) listDocumentTargets(w http.ResponseWriter, r *http.Request) {
 	}
 	rows, err := s.db.QueryContext(r.Context(), `
 		SELECT t.employee, dep.name, t.job_title, t.all_employees
-		FROM dbo.document_targets t LEFT JOIN dbo.departments dep ON dep.id = t.department_id
+		FROM document_targets t LEFT JOIN departments dep ON dep.id = t.department_id
 		WHERE t.document_id = @id ORDER BY dep.name, t.job_title, t.employee`,
 		sql.Named("id", id))
 	if err != nil {
@@ -2000,27 +1957,27 @@ func (s *server) exportReport(w http.ResponseWriter, r *http.Request) {
 	queries := map[string]string{
 		"register": `SELECT d.reg_number, d.title, t.name, dep.name, d.version, d.status,
 				d.access_level, d.approved_at, d.effective_at, d.review_at, d.developer
-			FROM dbo.documents d JOIN dbo.document_types t ON t.id=d.type_id
-			JOIN dbo.departments dep ON dep.id=d.department_id ORDER BY d.reg_number`,
+			FROM documents d JOIN document_types t ON t.id=d.type_id
+			JOIN departments dep ON dep.id=d.department_id ORDER BY d.reg_number`,
 		"reviews": `SELECT d.reg_number, d.title, dep.name, d.developer, d.review_at, d.status
-			FROM dbo.documents d JOIN dbo.departments dep ON dep.id=d.department_id
+			FROM documents d JOIN departments dep ON dep.id=d.department_id
 			WHERE d.review_at IS NOT NULL ORDER BY d.review_at`,
 		"approvals": `SELECT d.reg_number, d.title, a.approver_login, a.approver_role, a.step_order,
 				a.status, a.due_at, a.decided_at, a.comment
-			FROM dbo.document_approvals a JOIN dbo.documents d ON d.id=a.document_id
+			FROM document_approvals a JOIN documents d ON d.id=a.document_id
 			ORDER BY a.due_at, d.reg_number, a.step_order`,
 		"acknowledgements": `SELECT d.reg_number, d.title, dep.name, a.employee, a.due_at, a.acknowledged_at
-			FROM dbo.acknowledgements a JOIN dbo.documents d ON d.id=a.document_id
-			JOIN dbo.departments dep ON dep.id=d.department_id ORDER BY d.reg_number, a.employee`,
+			FROM acknowledgements a JOIN documents d ON d.id=a.document_id
+			JOIN departments dep ON dep.id=d.department_id ORDER BY d.reg_number, a.employee`,
 		"changes": `SELECT d.reg_number, d.title, v.version, v.status, v.changed_by, v.created_at
-			FROM dbo.document_versions v JOIN dbo.documents d ON d.id=v.document_id
-			WHERE v.created_at >= DATEADD(day,-365,SYSUTCDATETIME()) ORDER BY v.created_at DESC`,
+			FROM document_versions v JOIN documents d ON d.id=v.document_id
+			WHERE v.created_at >= CURRENT_TIMESTAMP - INTERVAL '365 days' ORDER BY v.created_at DESC`,
 		"regulations": `SELECT a.title, a.act_number, a.current_version, a.status, a.official_url,
 				d.reg_number, d.title AS document_title, dr.clause_reference
-			FROM dbo.regulatory_acts a LEFT JOIN dbo.document_regulations dr ON dr.regulatory_act_id=a.id
-			LEFT JOIN dbo.documents d ON d.id=dr.document_id ORDER BY a.title`,
+			FROM regulatory_acts a LEFT JOIN document_regulations dr ON dr.regulatory_act_id=a.id
+			LEFT JOIN documents d ON d.id=dr.document_id ORDER BY a.title`,
 		"audit": `SELECT created_at, actor, action, object_type, object_id, ip_address
-			FROM dbo.audit_log ORDER BY created_at DESC`,
+			FROM audit_log ORDER BY created_at DESC`,
 	}
 	query, ok := queries[name]
 	if !ok {
@@ -2135,11 +2092,11 @@ func (s *server) auditSearch(w http.ResponseWriter, r *http.Request) {
 	actor := strings.TrimSpace(r.URL.Query().Get("actor"))
 	action := strings.TrimSpace(r.URL.Query().Get("action"))
 	rows, err := s.db.QueryContext(r.Context(), `
-		SELECT TOP (500) id, created_at, actor, action, object_type, object_id, ip_address
-		FROM dbo.audit_log
-		WHERE (@actor=N'' OR actor LIKE N'%' + @actor + N'%')
-			AND (@action=N'' OR action LIKE N'%' + @action + N'%')
-		ORDER BY created_at DESC`,
+		SELECT id, created_at, actor, action, object_type, object_id, ip_address
+		FROM audit_log
+		WHERE (@actor='' OR actor LIKE '%' || @actor || '%')
+			AND (@action='' OR action LIKE '%' || @action || '%')
+		ORDER BY created_at DESC LIMIT 500`,
 		sql.Named("actor", actor), sql.Named("action", action))
 	if err != nil {
 		log.Printf("audit search failed: %v", err)
@@ -2193,15 +2150,15 @@ func (s *server) listEmployees(w http.ResponseWriter, r *http.Request) {
 	}
 	rows, err := s.db.QueryContext(r.Context(), `
 		WITH employee_page AS (
-			SELECT TOP (1000) id, login, display_name, email, department_id,
-				job_title, is_active, synced_at, last_login_at
-			FROM dbo.employees ORDER BY login
+			SELECT id, login, display_name, email, department_id,
+				job_title, is_active, synced_at
+			FROM employees ORDER BY login LIMIT 1000
 		)
-		SELECT e.login, e.display_name, e.email, COALESCE(d.name, N''),
-			e.job_title, e.is_active, e.synced_at, e.last_login_at, er.role_name
+		SELECT e.login, e.display_name, e.email, COALESCE(d.name, ''),
+			e.job_title, e.is_active, e.synced_at, er.role_name
 		FROM employee_page e
-		LEFT JOIN dbo.departments d ON d.id=e.department_id
-		LEFT JOIN dbo.employee_roles er ON er.employee_login=e.login
+		LEFT JOIN departments d ON d.id=e.department_id
+		LEFT JOIN employee_roles er ON er.employee_login=e.login
 		ORDER BY e.login, er.role_name`)
 	if err != nil {
 		log.Printf("employee list failed: %v", err)
@@ -2210,31 +2167,26 @@ func (s *server) listEmployees(w http.ResponseWriter, r *http.Request) {
 	}
 	defer rows.Close()
 	type employee struct {
-		Login       string     `json:"login"`
-		DisplayName string     `json:"displayName"`
-		Email       string     `json:"email"`
-		Department  string     `json:"department"`
-		JobTitle    string     `json:"jobTitle"`
-		IsActive    bool       `json:"isActive"`
-		SyncedAt    time.Time  `json:"syncedAt"`
-		LastLoginAt *time.Time `json:"lastLoginAt"`
-		Roles       []string   `json:"roles"`
-		Sections    []string   `json:"sections"`
+		Login       string    `json:"login"`
+		DisplayName string    `json:"displayName"`
+		Email       string    `json:"email"`
+		Department  string    `json:"department"`
+		JobTitle    string    `json:"jobTitle"`
+		IsActive    bool      `json:"isActive"`
+		SyncedAt    time.Time `json:"syncedAt"`
+		Roles       []string  `json:"roles"`
+		Sections    []string  `json:"sections"`
 	}
 	items := make([]employee, 0)
 	indices := make(map[string]int)
 	for rows.Next() {
 		var login, role sql.NullString
-		var lastLoginAt sql.NullTime
 		var item employee
 		if err := rows.Scan(&login, &item.DisplayName, &item.Email, &item.Department,
-			&item.JobTitle, &item.IsActive, &item.SyncedAt, &lastLoginAt, &role); err != nil {
+			&item.JobTitle, &item.IsActive, &item.SyncedAt, &role); err != nil {
 			log.Printf("employee list scan failed: %v", err)
 			writeError(w, http.StatusInternalServerError, "ошибка чтения пользователей")
 			return
-		}
-		if lastLoginAt.Valid {
-			item.LastLoginAt = &lastLoginAt.Time
 		}
 		if !login.Valid {
 			writeError(w, http.StatusInternalServerError, "в справочнике найден пользователь без логина")
@@ -2265,10 +2217,10 @@ func (s *server) listEmployees(w http.ResponseWriter, r *http.Request) {
 	sectionRows, err := s.db.QueryContext(r.Context(), `
 		SELECT e.login, CASE WHEN setting.employee_login IS NULL THEN 0 ELSE 1 END, p.section_key
 		FROM (
-			SELECT TOP (1000) login FROM dbo.employees ORDER BY login
+			SELECT login FROM employees ORDER BY login LIMIT 1000
 		) e
-		LEFT JOIN dbo.employee_section_settings setting ON setting.employee_login=e.login
-		LEFT JOIN dbo.employee_section_permissions p ON p.employee_login=e.login
+		LEFT JOIN employee_section_settings setting ON setting.employee_login=e.login
+		LEFT JOIN employee_section_permissions p ON p.employee_login=e.login
 		ORDER BY e.login, p.section_key`)
 	if err != nil {
 		log.Printf("employee section permission list failed: %v", err)
@@ -2378,7 +2330,7 @@ func (s *server) createEmployee(w http.ResponseWriter, r *http.Request) {
 	defer tx.Rollback()
 	var existing string
 	err = tx.QueryRowContext(r.Context(), `
-		SELECT login FROM dbo.employees WHERE login=@login`,
+		SELECT login FROM employees WHERE login=@login`,
 		sql.Named("login", input.Login)).Scan(&existing)
 	if err == nil {
 		writeError(w, http.StatusConflict, "пользователь с таким логином уже существует")
@@ -2392,18 +2344,14 @@ func (s *server) createEmployee(w http.ResponseWriter, r *http.Request) {
 	var departmentID any
 	if input.Department != "" {
 		var id int64
-		err := tx.QueryRowContext(r.Context(), `
-			SELECT id FROM dbo.departments WITH (UPDLOCK, HOLDLOCK) WHERE name=@name`,
-			sql.Named("name", input.Department)).Scan(&id)
-		if errors.Is(err, sql.ErrNoRows) {
-			err = tx.QueryRowContext(r.Context(), `
-				INSERT INTO dbo.departments (name, code)
-				OUTPUT INSERTED.id
-				VALUES (@name, CONCAT(N'D', LEFT(REPLACE(CONVERT(NVARCHAR(36), NEWID()), N'-', N''), 19)))`,
-				sql.Named("name", input.Department)).Scan(&id)
-		}
-		if err != nil {
-			log.Printf("employee department lookup or creation failed: %v", err)
+		if err := tx.QueryRowContext(r.Context(), `
+			SELECT id FROM departments WHERE name=@name`,
+			sql.Named("name", input.Department)).Scan(&id); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				writeError(w, http.StatusBadRequest, "подразделение не найдено в справочнике")
+				return
+			}
+			log.Printf("employee department lookup failed: %v", err)
 			writeError(w, http.StatusInternalServerError, "не удалось проверить подразделение")
 			return
 		}
@@ -2412,17 +2360,17 @@ func (s *server) createEmployee(w http.ResponseWriter, r *http.Request) {
 	var employeeID int64
 	if s.authMode == "local" {
 		err = tx.QueryRowContext(r.Context(), `
-			INSERT INTO dbo.employees (login,display_name,email,department_id,job_title,is_active,password_hash)
-			OUTPUT INSERTED.id
-			VALUES (@login,@display,@email,@department,@title,1,@passwordHash)`,
+			INSERT INTO employees (login,display_name,email,department_id,job_title,is_active,password_hash)
+			VALUES (@login,@display,@email,@department,@title,TRUE,@passwordHash)
+			RETURNING id`,
 			sql.Named("login", input.Login), sql.Named("display", input.DisplayName),
 			sql.Named("email", input.Email), sql.Named("department", departmentID),
 			sql.Named("title", input.JobTitle), sql.Named("passwordHash", passwordHash)).Scan(&employeeID)
 	} else {
 		err = tx.QueryRowContext(r.Context(), `
-			INSERT INTO dbo.employees (login,display_name,email,department_id,job_title,is_active)
-			OUTPUT INSERTED.id
-			VALUES (@login,@display,@email,@department,@title,1)`,
+			INSERT INTO employees (login,display_name,email,department_id,job_title,is_active)
+			VALUES (@login,@display,@email,@department,@title,TRUE)
+			RETURNING id`,
 			sql.Named("login", input.Login), sql.Named("display", input.DisplayName),
 			sql.Named("email", input.Email), sql.Named("department", departmentID),
 			sql.Named("title", input.JobTitle)).Scan(&employeeID)
@@ -2477,7 +2425,7 @@ func (s *server) deleteEmployee(w http.ResponseWriter, r *http.Request) {
 	var employeeID int64
 	var employeeActive bool
 	if err := tx.QueryRowContext(r.Context(), `
-		SELECT id, is_active FROM dbo.employees WITH (UPDLOCK, HOLDLOCK) WHERE login=@login`,
+		SELECT id, is_active FROM employees WHERE login=@login FOR UPDATE`,
 		sql.Named("login", login)).Scan(&employeeID, &employeeActive); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			writeError(w, http.StatusNotFound, "пользователь не найден")
@@ -2490,9 +2438,9 @@ func (s *server) deleteEmployee(w http.ResponseWriter, r *http.Request) {
 	var otherAdministrators int
 	if err := tx.QueryRowContext(r.Context(), `
 		SELECT COUNT(*)
-		FROM dbo.employee_roles er WITH (UPDLOCK, HOLDLOCK)
-		INNER JOIN dbo.employees e ON e.login=er.employee_login AND e.is_active=1
-		WHERE er.role_name=N'vnb:administrator' AND er.employee_login<>@login`,
+		FROM employee_roles er
+		INNER JOIN employees e ON e.login=er.employee_login AND e.is_active=TRUE
+		WHERE er.role_name='vnb:administrator' AND er.employee_login<>@login`,
 		sql.Named("login", login)).Scan(&otherAdministrators); err != nil {
 		log.Printf("remaining administrators query failed: %v", err)
 		writeError(w, http.StatusInternalServerError, "не удалось проверить права администратора")
@@ -2501,8 +2449,8 @@ func (s *server) deleteEmployee(w http.ResponseWriter, r *http.Request) {
 	var isAdministrator bool
 	if err := tx.QueryRowContext(r.Context(), `
 		SELECT CASE WHEN EXISTS (
-			SELECT 1 FROM dbo.employee_roles WHERE employee_login=@login
-				AND role_name=N'vnb:administrator'
+			SELECT 1 FROM employee_roles WHERE employee_login=@login
+				AND role_name='vnb:administrator'
 		) THEN 1 ELSE 0 END`,
 		sql.Named("login", login)).Scan(&isAdministrator); err != nil {
 		log.Printf("employee administrator role lookup failed: %v", err)
@@ -2514,14 +2462,14 @@ func (s *server) deleteEmployee(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := tx.ExecContext(r.Context(), `
-		DELETE FROM dbo.employee_roles WHERE employee_login=@login`,
+		DELETE FROM employee_roles WHERE employee_login=@login`,
 		sql.Named("login", login)); err != nil {
 		log.Printf("employee role cleanup failed: %v", err)
 		writeError(w, http.StatusInternalServerError, "не удалось удалить права пользователя")
 		return
 	}
 	if _, err := tx.ExecContext(r.Context(), `
-		DELETE FROM dbo.employees WHERE id=@id`,
+		DELETE FROM employees WHERE id=@id`,
 		sql.Named("id", employeeID)); err != nil {
 		log.Printf("employee deletion failed: %v", err)
 		writeError(w, http.StatusInternalServerError, "не удалось удалить пользователя")
@@ -2591,7 +2539,7 @@ func (s *server) updateEmployeeRoles(w http.ResponseWriter, r *http.Request) {
 	defer tx.Rollback()
 	var employeeID int64
 	if err := tx.QueryRowContext(r.Context(), `
-		SELECT id FROM dbo.employees WHERE login=@login`,
+		SELECT id FROM employees WHERE login=@login`,
 		sql.Named("login", login)).Scan(&employeeID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			writeError(w, http.StatusNotFound, "пользователь не найден")
@@ -2602,7 +2550,7 @@ func (s *server) updateEmployeeRoles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := tx.ExecContext(r.Context(), `
-		DELETE FROM dbo.employee_roles WHERE employee_login=@login`,
+		DELETE FROM employee_roles WHERE employee_login=@login`,
 		sql.Named("login", login)); err != nil {
 		log.Printf("employee role deletion failed: %v", err)
 		writeError(w, http.StatusInternalServerError, "не удалось заменить права доступа")
@@ -2610,7 +2558,7 @@ func (s *server) updateEmployeeRoles(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, role := range input.Roles {
 		if _, err := tx.ExecContext(r.Context(), `
-			INSERT INTO dbo.employee_roles (employee_login,role_name,assigned_by)
+			INSERT INTO employee_roles (employee_login,role_name,assigned_by)
 			VALUES (@login,@role,@actor)`,
 			sql.Named("login", login), sql.Named("role", role),
 			sql.Named("actor", identity(r.Context()))); err != nil {
@@ -2640,18 +2588,21 @@ func (s *server) updateEmployeeRoles(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]int{"roles": len(input.Roles)})
 }
 
-func replaceEmployeeSections(ctx context.Context, tx *sql.Tx, login, actor string, sections []string) error {
+func replaceEmployeeSections(ctx context.Context, tx *postgresTx, login, actor string, sections []string) error {
 	if _, err := tx.ExecContext(ctx, `
-		IF NOT EXISTS (SELECT 1 FROM dbo.employee_section_settings WHERE employee_login=@login)
-			INSERT INTO dbo.employee_section_settings (employee_login,configured_by)
-			VALUES (@login,@actor);
-		DELETE FROM dbo.employee_section_permissions WHERE employee_login=@login;`,
+		INSERT INTO employee_section_settings (employee_login,configured_by)
+		VALUES (@login,@actor)
+		ON CONFLICT (employee_login) DO NOTHING`,
 		sql.Named("login", login), sql.Named("actor", actor)); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM employee_section_permissions WHERE employee_login=@login`,
+		sql.Named("login", login)); err != nil {
 		return err
 	}
 	for _, section := range sections {
 		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO dbo.employee_section_permissions (employee_login,section_key,granted_by)
+			INSERT INTO employee_section_permissions (employee_login,section_key,granted_by)
 			VALUES (@login,@section,@actor)`,
 			sql.Named("login", login), sql.Named("section", section),
 			sql.Named("actor", actor)); err != nil {
@@ -2726,7 +2677,7 @@ func (s *server) syncEmployees(w http.ResponseWriter, r *http.Request) {
 		if employee.Department != "" {
 			var id int64
 			if err := tx.QueryRowContext(r.Context(), `
-				SELECT id FROM dbo.departments WHERE name = @name`, sql.Named("name", employee.Department)).Scan(&id); err != nil {
+				SELECT id FROM departments WHERE name = @name`, sql.Named("name", employee.Department)).Scan(&id); err != nil {
 				log.Printf("employee sync department lookup failed: %v", err)
 				writeError(w, http.StatusBadRequest, "подразделение сотрудника не найдено в справочнике")
 				return
@@ -2734,8 +2685,8 @@ func (s *server) syncEmployees(w http.ResponseWriter, r *http.Request) {
 			departmentID = id
 		}
 		result, err := tx.ExecContext(r.Context(), `
-			UPDATE dbo.employees SET display_name=@display, email=@email, department_id=@department,
-				job_title=@title, is_active=@active, synced_at=SYSUTCDATETIME() WHERE login=@login`,
+			UPDATE employees SET display_name=@display, email=@email, department_id=@department,
+				job_title=@title, is_active=@active, synced_at=CURRENT_TIMESTAMP WHERE login=@login`,
 			sql.Named("display", employee.DisplayName), sql.Named("email", employee.Email),
 			sql.Named("department", departmentID), sql.Named("title", employee.JobTitle),
 			sql.Named("active", employee.IsActive), sql.Named("login", employee.Login))
@@ -2752,7 +2703,7 @@ func (s *server) syncEmployees(w http.ResponseWriter, r *http.Request) {
 		}
 		if affected == 0 {
 			if _, err := tx.ExecContext(r.Context(), `
-				INSERT INTO dbo.employees (login, display_name, email, department_id, job_title, is_active)
+				INSERT INTO employees (login, display_name, email, department_id, job_title, is_active)
 				VALUES (@login, @display, @email, @department, @title, @active)`,
 				sql.Named("login", employee.Login), sql.Named("display", employee.DisplayName),
 				sql.Named("email", employee.Email), sql.Named("department", departmentID),
@@ -2764,7 +2715,7 @@ func (s *server) syncEmployees(w http.ResponseWriter, r *http.Request) {
 		}
 		if employee.Roles != nil {
 			if _, err := tx.ExecContext(r.Context(), `
-				DELETE FROM dbo.employee_roles WHERE employee_login=@login`,
+				DELETE FROM employee_roles WHERE employee_login=@login`,
 				sql.Named("login", employee.Login)); err != nil {
 				log.Printf("employee role replacement failed: %v", err)
 				writeError(w, http.StatusInternalServerError, "не удалось обновить роли сотрудника")
@@ -2772,7 +2723,7 @@ func (s *server) syncEmployees(w http.ResponseWriter, r *http.Request) {
 			}
 			for _, role := range employee.Roles {
 				if _, err := tx.ExecContext(r.Context(), `
-					INSERT INTO dbo.employee_roles (employee_login, role_name, assigned_by)
+					INSERT INTO employee_roles (employee_login, role_name, assigned_by)
 					VALUES (@login, @role, @actor)`,
 					sql.Named("login", employee.Login), sql.Named("role", role),
 					sql.Named("actor", identity(r.Context()))); err != nil {
@@ -2824,12 +2775,9 @@ func (s *server) setRequiredDocuments(w http.ResponseWriter, r *http.Request) {
 	defer tx.Rollback()
 	if input.Required {
 		if _, err := tx.ExecContext(r.Context(), `
-			IF NOT EXISTS (SELECT 1 FROM dbo.required_documents
-				WHERE document_id=@document
-					AND ((department_id=@department) OR (department_id IS NULL AND @department IS NULL))
-					AND ((job_title=@jobTitle) OR (job_title IS NULL AND @jobTitle IS NULL)))
-			INSERT INTO dbo.required_documents (document_id, department_id, job_title)
-			VALUES (@document, @department, @jobTitle)`,
+			INSERT INTO required_documents (document_id, department_id, job_title)
+			VALUES (@document, @department, @jobTitle)
+			ON CONFLICT DO NOTHING`,
 			sql.Named("document", input.DocumentID), sql.Named("department", nullableID(input.DepartmentID)),
 			sql.Named("jobTitle", nullableString(input.JobTitle))); err != nil {
 			log.Printf("required document insert failed: %v", err)
@@ -2842,7 +2790,7 @@ func (s *server) setRequiredDocuments(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else if _, err := tx.ExecContext(r.Context(), `
-		DELETE FROM dbo.required_documents WHERE document_id=@document
+		DELETE FROM required_documents WHERE document_id=@document
 			AND ((department_id=@department) OR (department_id IS NULL AND @department IS NULL))
 			AND ((job_title=@jobTitle) OR (job_title IS NULL AND @jobTitle IS NULL))`,
 		sql.Named("document", input.DocumentID), sql.Named("department", nullableID(input.DepartmentID)),
@@ -2872,9 +2820,9 @@ func (s *server) listRequiredDocuments(w http.ResponseWriter, r *http.Request) {
 	}
 	rows, err := s.db.QueryContext(r.Context(), `
 		SELECT rd.document_id, d.reg_number, d.title, rd.department_id, dep.name, rd.job_title
-		FROM dbo.required_documents rd
-		INNER JOIN dbo.documents d ON d.id=rd.document_id
-		LEFT JOIN dbo.departments dep ON dep.id=rd.department_id
+		FROM required_documents rd
+		INNER JOIN documents d ON d.id=rd.document_id
+		LEFT JOIN departments dep ON dep.id=rd.department_id
 		ORDER BY d.reg_number, dep.name, rd.job_title`)
 	if err != nil {
 		log.Printf("required document list query failed: %v", err)
@@ -3056,14 +3004,14 @@ func (s *server) importDocuments(w http.ResponseWriter, r *http.Request) {
 		seen[strings.ToLower(number)] = struct{}{}
 		var typeID, departmentID int64
 		err = tx.QueryRowContext(r.Context(), `
-			SELECT id FROM dbo.document_types WHERE name=@value OR code=@value`,
+			SELECT id FROM document_types WHERE name=@value OR code=@value`,
 			sql.Named("value", typeName)).Scan(&typeID)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, fmt.Sprintf("строка %d: вид документа не найден", rowNumber))
 			return
 		}
 		err = tx.QueryRowContext(r.Context(), `
-			SELECT id FROM dbo.departments WHERE name=@value OR code=@value`,
+			SELECT id FROM departments WHERE name=@value OR code=@value`,
 			sql.Named("value", owner)).Scan(&departmentID)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, fmt.Sprintf("строка %d: подразделение не найдено", rowNumber))
@@ -3127,11 +3075,11 @@ func (s *server) importDocuments(w http.ResponseWriter, r *http.Request) {
 		}
 		var documentID int64
 		err = tx.QueryRowContext(r.Context(), `
-			INSERT INTO dbo.documents (reg_number,title,type_id,department_id,version,status,
+			INSERT INTO documents (reg_number,title,type_id,department_id,version,status,
 				access_level,summary,keywords,developer,approval_number,approval_date,approved_at,effective_at,review_at)
-			OUTPUT INSERTED.id
 			VALUES (@number,@title,@type,@department,@version,@status,@access,@summary,@keywords,@developer,
-				@approvalNumber,@approvalDate,@approvalDate,@effectiveDate,@reviewDate)`,
+				@approvalNumber,@approvalDate,@approvalDate,@effectiveDate,@reviewDate)
+			RETURNING id`,
 			sql.Named("number", number), sql.Named("title", title), sql.Named("type", typeID),
 			sql.Named("department", departmentID), sql.Named("version", version), sql.Named("status", status),
 			sql.Named("access", access), sql.Named("summary", summary), sql.Named("keywords", keywords),
@@ -3144,7 +3092,7 @@ func (s *server) importDocuments(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if _, err := tx.ExecContext(r.Context(), `
-			INSERT INTO dbo.document_versions (document_id,version,status,changed_by,
+			INSERT INTO document_versions (document_id,version,status,changed_by,
 				approval_number,approval_date,effective_at,review_at)
 			VALUES (@id,@version,@status,@actor,@approvalNumber,@approvalDate,@effectiveDate,@reviewDate)`,
 			sql.Named("id", documentID), sql.Named("version", version),
@@ -3179,7 +3127,7 @@ func (s *server) downloadDocumentTemplate(w http.ResponseWriter, r *http.Request
 	}
 	var typeName, typeCode string
 	if err := s.db.QueryRowContext(r.Context(), `
-		SELECT name, code FROM dbo.document_types WHERE id=@id AND is_active=1`,
+		SELECT name, code FROM document_types WHERE id=@id AND is_active=TRUE`,
 		sql.Named("id", typeID)).Scan(&typeName, &typeCode); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			writeError(w, http.StatusNotFound, "вид документа не найден")
@@ -3257,7 +3205,7 @@ func insertAudit(ctx context.Context, exec interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
 }, actor, action, objectType string, objectID int64, ip string) error {
 	_, err := exec.ExecContext(ctx, `
-		INSERT INTO dbo.audit_log (actor, action, object_type, object_id, ip_address)
+		INSERT INTO audit_log (actor, action, object_type, object_id, ip_address)
 		VALUES (@actor, @action, @type, @id, @ip)`,
 		sql.Named("actor", actor), sql.Named("action", action),
 		sql.Named("type", objectType), sql.Named("id", nullableID(objectID)),
@@ -3272,14 +3220,16 @@ func enqueueNotification(ctx context.Context, exec interface {
 		return nil
 	}
 	_, err := exec.ExecContext(ctx, `
-		IF NOT EXISTS (SELECT 1 FROM dbo.notifications WITH (UPDLOCK, HOLDLOCK) WHERE dedupe_key=@dedupe)
-		BEGIN
-			INSERT INTO dbo.notifications (recipient, subject, body, object_type, object_id, dedupe_key)
-			VALUES (@recipient, @subject, @body, @type, @object, @dedupe);
-			IF @recipient LIKE N'%_@_%._%'
-				INSERT INTO dbo.email_outbox (recipient, subject, body, dedupe_key)
-				VALUES (@recipient, @subject, @body, @mailDedupe);
-		END`,
+		WITH inserted_notification AS (
+			INSERT INTO notifications (recipient, subject, body, object_type, object_id, dedupe_key)
+			VALUES (@recipient, @subject, @body, @type, @object, @dedupe)
+			ON CONFLICT (dedupe_key) DO NOTHING
+			RETURNING recipient, subject, body
+		)
+		INSERT INTO email_outbox (recipient, subject, body, dedupe_key)
+		SELECT recipient, subject, body, @mailDedupe FROM inserted_notification
+		WHERE recipient LIKE '%_@_%._%'
+		ON CONFLICT (dedupe_key) DO NOTHING`,
 		sql.Named("recipient", recipient), sql.Named("subject", subject),
 		sql.Named("body", body), sql.Named("type", objectType),
 		sql.Named("object", nullableID(objectID)), sql.Named("dedupe", dedupe),
@@ -3292,12 +3242,12 @@ func mailDedupeKey(dedupe string) string {
 	return "mail:" + hex.EncodeToString(sum[:])
 }
 
-func assignCurrentAcknowledgements(ctx context.Context, tx *sql.Tx, documentID int64) error {
+func assignCurrentAcknowledgements(ctx context.Context, tx *postgresTx, documentID int64) error {
 	var version, status string
 	var effectiveDate sql.NullTime
 	err := tx.QueryRowContext(ctx, `
-		SELECT version, status, effective_at FROM dbo.documents WITH (UPDLOCK, ROWLOCK)
-		WHERE id=@id`, sql.Named("id", documentID)).Scan(&version, &status, &effectiveDate)
+		SELECT version, status, effective_at FROM documents
+		WHERE id=@id FOR UPDATE`, sql.Named("id", documentID)).Scan(&version, &status, &effectiveDate)
 	if err != nil {
 		return fmt.Errorf("load document acknowledgement scope: %w", err)
 	}
@@ -3313,10 +3263,10 @@ func assignCurrentAcknowledgements(ctx context.Context, tx *sql.Tx, documentID i
 	return nil
 }
 
-func enqueueRoleNotification(ctx context.Context, tx *sql.Tx, role, subject, body, objectType string, objectID int64, dedupe string) error {
+func enqueueRoleNotification(ctx context.Context, tx *postgresTx, role, subject, body, objectType string, objectID int64, dedupe string) error {
 	rows, err := tx.QueryContext(ctx, `
-		SELECT er.employee_login FROM dbo.employee_roles er
-		INNER JOIN dbo.employees e ON e.login=er.employee_login AND e.is_active=1
+		SELECT er.employee_login FROM employee_roles er
+		INNER JOIN employees e ON e.login=er.employee_login AND e.is_active=TRUE
 		WHERE er.role_name=@role ORDER BY er.employee_login`,
 		sql.Named("role", role))
 	if err != nil {
@@ -3372,35 +3322,38 @@ func (s *server) processScheduledTasks(ctx context.Context) error {
 	}
 	defer tx.Rollback()
 	if _, err := tx.ExecContext(ctx, `
-		UPDATE d SET status=N'Действует'
-		FROM dbo.documents d
-		WHERE d.status=N'Утверждён' AND d.effective_at <= CAST(GETDATE() AS date);
-		UPDATE v SET status=N'Действует'
-		FROM dbo.document_versions v JOIN dbo.documents d ON d.id=v.document_id AND d.version=v.version
-		WHERE d.status=N'Действует' AND v.status=N'Утверждён' AND d.effective_at <= CAST(GETDATE() AS date)`); err != nil {
+		UPDATE documents SET status='Действует'
+		WHERE status='Утверждён' AND effective_at <= CURRENT_DATE`); err != nil {
 		return fmt.Errorf("activate approved documents: %w", err)
 	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE document_versions v SET status='Действует'
+		FROM documents d
+		WHERE d.id=v.document_id AND d.version=v.version
+			AND d.status='Действует' AND v.status='Утверждён' AND d.effective_at <= CURRENT_DATE`); err != nil {
+		return fmt.Errorf("activate approved document versions: %w", err)
+	}
 	rows, err := tx.QueryContext(ctx, `
-		SELECT d.id, d.version, d.effective_at FROM dbo.documents d
-		WHERE d.status=N'Действует' AND d.effective_at IS NOT NULL
-			AND EXISTS (SELECT 1 FROM dbo.document_versions v
-				WHERE v.document_id=d.id AND v.version=d.version AND v.status=N'Действует')
+		SELECT d.id, d.version, d.effective_at FROM documents d
+		WHERE d.status='Действует' AND d.effective_at IS NOT NULL
+			AND EXISTS (SELECT 1 FROM document_versions v
+				WHERE v.document_id=d.id AND v.version=d.version AND v.status='Действует')
 			AND EXISTS (
-				SELECT 1 FROM dbo.employees e
-				WHERE e.is_active=1
-					AND (EXISTS (SELECT 1 FROM dbo.document_targets t
-							WHERE t.document_id=d.id AND t.all_employees=1)
-						OR EXISTS (SELECT 1 FROM dbo.document_targets t
+				SELECT 1 FROM employees e
+				WHERE e.is_active=TRUE
+					AND (EXISTS (SELECT 1 FROM document_targets t
+							WHERE t.document_id=d.id AND t.all_employees=TRUE)
+						OR EXISTS (SELECT 1 FROM document_targets t
 							WHERE t.document_id=d.id AND t.employee=e.login)
-						OR EXISTS (SELECT 1 FROM dbo.document_targets t
+						OR EXISTS (SELECT 1 FROM document_targets t
 							WHERE t.document_id=d.id AND t.department_id=e.department_id)
-						OR EXISTS (SELECT 1 FROM dbo.document_targets t
+						OR EXISTS (SELECT 1 FROM document_targets t
 							WHERE t.document_id=d.id AND t.job_title=e.job_title)
-						OR EXISTS (SELECT 1 FROM dbo.required_documents rd
+						OR EXISTS (SELECT 1 FROM required_documents rd
 							WHERE rd.document_id=d.id
 								AND (rd.department_id IS NULL OR rd.department_id=e.department_id)
 								AND (rd.job_title IS NULL OR rd.job_title=e.job_title)))
-					AND NOT EXISTS (SELECT 1 FROM dbo.acknowledgements a
+					AND NOT EXISTS (SELECT 1 FROM acknowledgements a
 						WHERE a.document_id=d.id AND a.version=d.version AND a.employee=e.login))`)
 	if err != nil {
 		return fmt.Errorf("query newly effective documents: %w", err)
@@ -3431,11 +3384,11 @@ func (s *server) processScheduledTasks(ctx context.Context) error {
 	}
 	rows, err = tx.QueryContext(ctx, `
 		SELECT id, developer, reg_number, title,
-			DATEDIFF(day, CAST(GETDATE() AS date), review_at) AS days_left
-		FROM dbo.documents
-		WHERE status IN (N'Действует', N'На пересмотре') AND review_at IS NOT NULL
-			AND (DATEDIFF(day, CAST(GETDATE() AS date), review_at) IN (60, 30, 7)
-				OR review_at < CAST(GETDATE() AS date))`)
+			review_at - CURRENT_DATE AS days_left
+		FROM documents
+		WHERE status IN ('Действует', 'На пересмотре') AND review_at IS NOT NULL
+			AND (review_at - CURRENT_DATE IN (60, 30, 7)
+				OR review_at < CURRENT_DATE)`)
 	if err != nil {
 		return fmt.Errorf("query review reminders: %w", err)
 	}
@@ -3496,10 +3449,17 @@ func (s *server) deliverEmailBatch(ctx context.Context) error {
 		return fmt.Errorf("SMTP_FROM must be a valid email address")
 	}
 	row := s.db.QueryRowContext(ctx, `
-		UPDATE TOP (1) dbo.email_outbox WITH (UPDLOCK, READPAST, ROWLOCK)
-		SET attempts=attempts+1
-		OUTPUT INSERTED.id, INSERTED.recipient, INSERTED.subject, INSERTED.body
-		WHERE sent_at IS NULL AND attempts < 10`)
+		WITH next_item AS (
+			SELECT id FROM email_outbox
+			WHERE sent_at IS NULL AND attempts < 10
+			ORDER BY created_at, id
+			FOR UPDATE SKIP LOCKED
+			LIMIT 1
+		)
+		UPDATE email_outbox o SET attempts=o.attempts+1
+		FROM next_item
+		WHERE o.id=next_item.id
+		RETURNING o.id, o.recipient, o.subject, o.body`)
 	var id int64
 	var recipient, subject, body string
 	err = row.Scan(&id, &recipient, &subject, &body)
@@ -3512,7 +3472,7 @@ func (s *server) deliverEmailBatch(ctx context.Context) error {
 	toAddress, err := mail.ParseAddress(recipient)
 	if err != nil {
 		_, updateErr := s.db.ExecContext(ctx, `
-			UPDATE dbo.email_outbox SET last_error=@error WHERE id=@id`,
+			UPDATE email_outbox SET last_error=@error WHERE id=@id`,
 			sql.Named("error", err.Error()), sql.Named("id", id))
 		if updateErr != nil {
 			return fmt.Errorf("invalid email address: %v; mark failed: %w", err, updateErr)
@@ -3569,7 +3529,7 @@ func (s *server) deliverEmailBatch(ctx context.Context) error {
 	if err := client.Quit(); err != nil {
 		return s.recordEmailFailure(ctx, id, fmt.Errorf("close SMTP session: %w", err))
 	}
-	if _, err := s.db.ExecContext(ctx, `UPDATE dbo.email_outbox SET sent_at=SYSUTCDATETIME(), last_error=NULL WHERE id=@id`,
+	if _, err := s.db.ExecContext(ctx, `UPDATE email_outbox SET sent_at=CURRENT_TIMESTAMP, last_error=NULL WHERE id=@id`,
 		sql.Named("id", id)); err != nil {
 		return fmt.Errorf("mark email outbox item sent: %w", err)
 	}
@@ -3578,7 +3538,7 @@ func (s *server) deliverEmailBatch(ctx context.Context) error {
 
 func (s *server) recordEmailFailure(ctx context.Context, id int64, cause error) error {
 	if _, err := s.db.ExecContext(ctx, `
-		UPDATE dbo.email_outbox SET last_error=@error WHERE id=@id`,
+		UPDATE email_outbox SET last_error=@error WHERE id=@id`,
 		sql.Named("error", cause.Error()), sql.Named("id", id)); err != nil {
 		return fmt.Errorf("%v; record email error: %w", cause, err)
 	}
@@ -3593,15 +3553,16 @@ func (s *server) searchDocuments(w http.ResponseWriter, r *http.Request) {
 	}
 	restricted := hasRole(r.Context(), "vnb:restricted", "vnb:administrator", "vnb:auditor")
 	rows, err := s.db.QueryContext(r.Context(), `
-		SELECT TOP (100) d.id, d.reg_number, d.title, c.version, c.file_id,
+		SELECT d.id, d.reg_number, d.title, c.version, c.file_id,
 			LEFT(c.extracted_text, 500) AS excerpt
-		FROM dbo.document_search_content c
-		INNER JOIN dbo.documents d ON d.id=c.document_id AND d.version=c.version
-		WHERE CONTAINS(c.extracted_text, @query)
-			AND (@restricted=1 OR d.access_level=N'Общего доступа')
-			AND (d.status=N'Действует' OR @archive=1)
-		ORDER BY d.reg_number`,
-		sql.Named("query", `"`+strings.ReplaceAll(query, `"`, `""`)+`"`),
+		FROM document_search_content c
+		INNER JOIN documents d ON d.id=c.document_id AND d.version=c.version
+		WHERE to_tsvector('simple', c.extracted_text) @@ plainto_tsquery('simple', @query)
+			AND (@restricted=TRUE OR d.access_level='Общего доступа')
+			AND (d.status='Действует' OR @archive=TRUE)
+		ORDER BY d.reg_number
+		LIMIT 100`,
+		sql.Named("query", query),
 		sql.Named("restricted", restricted), sql.Named("archive", r.URL.Query().Get("archive") == "true"))
 	if err != nil {
 		log.Printf("full-text document search failed: %v", err)
@@ -3638,8 +3599,8 @@ func (s *server) searchDocuments(w http.ResponseWriter, r *http.Request) {
 func (s *server) dashboardJobs(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.db.QueryContext(r.Context(), `
 		SELECT id, reg_number, title, status, review_at
-		FROM dbo.documents WHERE status IN (N'Действует', N'На пересмотре')
-			AND review_at <= DATEADD(day,60,CAST(GETDATE() AS date))
+		FROM documents WHERE status IN ('Действует', 'На пересмотре')
+			AND review_at <= CURRENT_DATE + 60
 		ORDER BY review_at`)
 	if err != nil {
 		log.Printf("review queue query failed: %v", err)
@@ -3685,7 +3646,7 @@ func (s *server) versionFilePreview(w http.ResponseWriter, r *http.Request) {
 	var reviewAt sql.NullTime
 	if err := s.db.QueryRowContext(r.Context(), `
 		SELECT d.access_level, d.status, d.review_at
-		FROM dbo.document_files f JOIN dbo.documents d ON d.id=f.document_id
+		FROM document_files f JOIN documents d ON d.id=f.document_id
 		WHERE f.id=@file AND f.document_id=@document`,
 		sql.Named("file", fileID), sql.Named("document", id)).Scan(&access, &status, &reviewAt); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -3709,7 +3670,7 @@ func (s *server) versionFilePreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := s.db.ExecContext(r.Context(), `
-		SELECT TOP (0) extracted_text FROM dbo.document_search_content WHERE file_id=@file`,
+		SELECT extracted_text FROM document_search_content WHERE file_id=@file LIMIT 0`,
 		sql.Named("file", fileID)); err != nil {
 		log.Printf("document preview query failed: %v", err)
 		writeError(w, http.StatusInternalServerError, "не удалось получить текст документа")
@@ -3717,7 +3678,7 @@ func (s *server) versionFilePreview(w http.ResponseWriter, r *http.Request) {
 	}
 	var text string
 	err := s.db.QueryRowContext(r.Context(), `
-		SELECT extracted_text FROM dbo.document_search_content WHERE file_id=@file`,
+		SELECT extracted_text FROM document_search_content WHERE file_id=@file`,
 		sql.Named("file", fileID)).Scan(&text)
 	if err != nil {
 		log.Printf("document preview query failed: %v", err)
@@ -3744,11 +3705,11 @@ func (s *server) generatePDFReport(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "неизвестный тип PDF-отчёта")
 		return
 	}
-	query := `SELECT TOP (1000) d.reg_number, d.title, d.status, d.version
-		FROM dbo.documents d ORDER BY d.reg_number`
+	query := `SELECT d.reg_number, d.title, d.status, d.version
+		FROM documents d ORDER BY d.reg_number LIMIT 1000`
 	if name == "reviews" {
-		query = `SELECT TOP (1000) d.reg_number, d.title, d.status, CONVERT(nvarchar(10),d.review_at,23)
-			FROM dbo.documents d WHERE d.review_at IS NOT NULL ORDER BY d.review_at`
+		query = `SELECT d.reg_number, d.title, d.status, to_char(d.review_at, 'YYYY-MM-DD')
+			FROM documents d WHERE d.review_at IS NOT NULL ORDER BY d.review_at LIMIT 1000`
 	}
 	rows, err := s.db.QueryContext(r.Context(), query)
 	if err != nil {
@@ -3808,7 +3769,7 @@ func (s *server) generatePDFReport(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(output.Bytes())
 }
 
-func auditRequestMiddleware(db *sql.DB, next http.Handler) http.Handler {
+func auditRequestMiddleware(db *postgresDB, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet ||
 			!strings.HasPrefix(r.URL.Path, "/api/documents") ||
