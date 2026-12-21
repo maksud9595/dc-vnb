@@ -1,0 +1,52 @@
+services:
+  - type: web
+    name: dc-vnb
+    runtime: docker
+    plan: free
+    region: frankfurt
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: AUTH_MODE
+        value: local
+      - key: AUTH_COOKIE_SECURE
+        value: "true"
+      - key: AUTH_BOOTSTRAP_LOGIN
+        sync: false
+      - key: AUTH_BOOTSTRAP_PASSWORD
+        sync: false
+      - key: HTTP_ADDR
+        value: :10000
+      - key: FILE_STORAGE_ROOT
+        value: /tmp/data/files
+      - key: DB_HOST
+        fromDatabase:
+          name: dc-vnb-db
+          property: host
+      - key: DB_PORT
+        fromDatabase:
+          name: dc-vnb-db
+          property: port
+      - key: DB_NAME
+        fromDatabase:
+          name: dc-vnb-db
+          property: database
+      - key: DB_USER
+        fromDatabase:
+          name: dc-vnb-db
+          property: user
+      - key: DB_PASSWORD
+        fromDatabase:
+          name: dc-vnb-db
+          property: password
+      - key: DB_SSLMODE
+        value: disable
+
+databases:
+  - name: dc-vnb-db
+    plan: free
+    region: frankfurt
+    databaseName: vnb
+    user: vnb
